@@ -288,6 +288,20 @@ class Instance:
     def run_ctl(self, args):
         require(self.ctl(args).returncode == 0, f'服务操作失败：{args[0]} {args[-1]}')
 
+    def stop_member_slice(self, data):
+        # 成員會話的記憶體上限：執行內核把成員的保管程序放進自己的 slice（server/src/teams/member_limits.rs 的
+        # slice_name：資料目錄 realpath 的 sha256 前 8 碼）。保管程序停掉後 scope 自行收掉，這裡收掉這個實例
+        # 空下來的 slice；同機其他實例的不碰。slice 不存在時不呼叫 systemctl。
+        if self.os != 'Linux':
+            return
+        digest = hashlib.sha256(os.path.realpath(str(data)).encode()).hexdigest()[:8]
+        name = f'tapcode-members-{digest}.slice'
+        root = Path('/sys/fs/cgroup')
+        if not self.system:
+            root = root/f'user.slice/user-{self.uid}.slice/user@{self.uid}.service'
+        if (root/'tapcode.slice'/'tapcode-members.slice'/name).is_dir():
+            self.ctl(['stop', name])
+
     def verify_systemd(self, unit, args, working=None, environment=None):
         if self.prefix and not os.environ.get('TAP_CODE_TEST_SERVICE_COMMAND'):
             return
@@ -1056,6 +1070,7 @@ def main(argv):
                 fresh.stop_core()
             if core or saved:
                 stop_holders(holders(data,fresh.os))
+                fresh.stop_member_slice(data)
             if receipts and not args.purge:
                 # 服務停止後、刪任何檔案前先核對收據並收集暫存：有新的未知檔就在這裡停下並恢復服務，
                 # 不會刪了一半才失敗。
