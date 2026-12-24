@@ -1795,6 +1795,10 @@ function cmdPublish(pos, opts) {
 // prune：每條線保留最近 20 個已發出預覽版，保護各平台最新可用版、執行內核各平台最新的過渡版本、正式版與凍結
 // preview（3.5）。
 // ---------------------------------------------------------------------------
+// 只發開發版的倉庫永久保留的兩個預覽版：它們是那裡最後的預覽版，還不認得 dev- 版本號的舊安裝要先升到它，才看得到
+// 之後的開發版。只在這條線已有開發版時生效；其他倉庫同號的預覽版照一般規則清理。
+const KEEP_BEFORE_DEV = ['core-pre-0.0.18', 'app-pre-0.0.20'];
+
 function cmdPrune(pos, opts) {
   const line = pos[0];
   const keep = Number.parseInt(opts.keep || '20', 10);
@@ -1822,6 +1826,12 @@ function cmdPrune(pos, opts) {
     for (const p of plats) {
       const transition = latestCoreTransition(releases, p);
       if (transition) protectedIds.add(transition.release.id);
+    }
+  }
+  // 4) 改發開發版之前的最後一個預覽版。
+  if (previews.some((x) => x.parsed.ver.kind === 'dev')) {
+    for (const item of previews) {
+      if (KEEP_BEFORE_DEV.includes(item.release.tag_name)) protectedIds.add(item.release.id);
     }
   }
 
