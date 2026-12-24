@@ -212,6 +212,10 @@ jobs:
         with:
           name: app-web
           path: ${{ runner.temp }}/web
+      # 扫描要解压安装包内网页版的 .br 文件；自架机器上不一定有 node。
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
       - name: Free disk space
         run: scripts/public-release/free-disk.sh
       - name: Install Flutter
