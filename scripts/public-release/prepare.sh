@@ -36,12 +36,12 @@ case ${GITHUB_EVENT_NAME:-} in
     rehearsal=false
     tag=${GITHUB_REF#refs/tags/}
     [[ ${GITHUB_REF:-} == refs/tags/* && $tag =~ ^(core|app)-($stable_re|(pre|dev)-$number\.$number\.[1-9][0-9]*)$ && $tag != *-0.0 ]] ||
-      fail "版本标签格式不正确：${GITHUB_REF:-未知}（$examples）"
+      fail "版本标签格式不正确：${GITHUB_REF:-未知}（${examples}）"
     # 兩個工作流各收自己的標籤；觸發條件寫錯時在這裡停止，不發到另一條線。
     [[ ${tag%%-*} == "$line" ]] || fail "标签 $tag 不属于这个工作流，它只发布 $line-…"
     version=${tag#*-}
     if [[ ! $version =~ ^$numbered_re$ ]]; then
-      [[ $prefix == pre && $version =~ ^$stable_re$ ]] || fail "这个仓库不接受标签 $tag（$examples）"
+      [[ $prefix == pre && $version =~ ^$stable_re$ ]] || fail "这个仓库不接受标签 ${tag}（${examples}）"
       channel=stable
     fi
     printf -v "${line}_version" '%s' "$version"
@@ -81,7 +81,7 @@ core_available() {
   # published 認為號碼不能用時會直接結束子程序（結束碼也是 1），所以另外印出記號。
   [[ $( (published core "$1" "$commit" || echo usable) 2>/dev/null) == usable ]]
 }
-# plan <core|app|both> [執行內核版本] [用戶端版本]：規劃的結果放在 PLAN；失敗時回非 0，原因在 $plan_error。
+# plan <core|app|both> [執行內核版本] [用戶端版本]：規劃的結果放在 PLAN；失敗時回非 0，原因在 ${plan_error}。
 plan() {
   local args=(plan "$commit" --channel "$channel" --line "$1" --force)
   [[ $channel != stable || -z ${2:-} ]] || args+=(--core-version "$2")
