@@ -43,6 +43,9 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends ca-certificates curl git openssh-client python3 unzip >/dev/null
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # 自架机器沿用上一个任务的工作目录：只取出部分文件的任务会留下设置，不清除时这次的完整取出会缺少文件。
+          git -C "$GITHUB_WORKSPACE" config --local --unset-all core.sparseCheckout || true
+          rm -f "$GITHUB_WORKSPACE/.git/info/sparse-checkout"
       # 没有指定 ref：取出默认分支的最新提交。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
