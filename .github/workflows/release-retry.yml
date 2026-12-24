@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# 容器里默认的 shell 是 sh，不支持 pipefail。
+defaults:
+  run:
+    shell: bash
+
 jobs:
   retry:
     name: Retry
