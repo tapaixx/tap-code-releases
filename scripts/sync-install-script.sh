@@ -508,7 +508,7 @@ prepare_file() {
 # - 無法判斷（commits API 失敗、本機找不到提交、git 拒絕讀取、或兩分支分叉互不為祖先）：明確失敗標紅並提示恢復方法。
 check_source_ordering() {
   local remote_path=$1 prev_src=''
-  local hint='To recover without rebuilding or re-uploading release assets, run the release-public-sync workflow with allow_unordered=true (or rerun sync-install-script.sh with --allow-unordered) after verifying this ref is intentional.'
+  local hint='To recover without rebuilding or re-uploading release assets, rerun sync-install-script.sh with --allow-unordered after verifying this ref is intentional.'
   if [[ $ALLOW_UNORDERED == 1 ]]; then
     echo "Warning: --allow-unordered enabled; skipping source commit ordering check for $REPO/$remote_path" >&2
     return 1
