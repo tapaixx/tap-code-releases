@@ -1051,4 +1051,73 @@ void main() {
     expect(openedSession?.id, 's-run');
     await tester.pump(const Duration(milliseconds: 500));
   });
+
+  testWidgets('B2 副本詳情的「关联会话」合併恢復接續的同一對話，只顯示最新一列與正確計數', (tester) async {
+    Session? openedSession;
+    await _open(
+      tester,
+      replica: () => _replica(branch: 'main', sourceBranch: 'main', sourceVersioned: true),
+      sessions: [
+        Session.fromJson({
+          'id': 's-1',
+          'projectId': 'p-1',
+          'agent': 'claude',
+          'status': 'exited',
+          'name': '同步调试（第 1 次）',
+          'title': '同步调试（第 1 次）',
+          'createdAt': testNow - 400000,
+          'agentSessionId': 'cli-chain-1',
+          'poolReplicaId': 'r-1',
+        }),
+        Session.fromJson({
+          'id': 's-2',
+          'projectId': 'p-1',
+          'agent': 'claude',
+          'status': 'exited',
+          'name': '同步调试（第 2 次）',
+          'title': '同步调试（第 2 次）',
+          'createdAt': testNow - 300000,
+          'replaces': 's-1',
+          'agentSessionId': 'cli-chain-1',
+          'poolReplicaId': 'r-1',
+        }),
+        Session.fromJson({
+          'id': 's-3',
+          'projectId': 'p-1',
+          'agent': 'claude',
+          'status': 'exited',
+          'name': '同步调试（第 3 次）',
+          'title': '同步调试（第 3 次）',
+          'createdAt': testNow - 200000,
+          'replaces': 's-2',
+          'agentSessionId': 'cli-chain-1',
+          'poolReplicaId': 'r-1',
+        }),
+        Session.fromJson({
+          'id': 's-4',
+          'projectId': 'p-1',
+          'agent': 'claude',
+          'status': 'running',
+          'name': '同步调试（最新）',
+          'title': '同步调试（最新）',
+          'createdAt': testNow - 100000,
+          'replaces': 's-3',
+          'agentSessionId': 'cli-chain-1',
+          'poolReplicaId': 'r-1',
+        }),
+      ],
+      onOpenSession: (s) => openedSession = s,
+      beforeOpenDetail: (t) {
+        expect(find.textContaining('1 个会话'), findsOneWidget);
+      },
+    );
+    expect(_inPage(find.text('关联会话（1）')), findsOneWidget);
+    expect(_inPage(find.text('同步调试（最新）')), findsOneWidget);
+    expect(_inPage(find.text('同步调试（第 1 次）')), findsNothing);
+    expect(_inPage(find.text('同步调试（第 2 次）')), findsNothing);
+    expect(_inPage(find.text('同步调试（第 3 次）')), findsNothing);
+    await _tap(tester, _inPage(find.text('同步调试（最新）')));
+    expect(openedSession?.id, 's-4');
+    await tester.pump(const Duration(milliseconds: 500));
+  });
 }

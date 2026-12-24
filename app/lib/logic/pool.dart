@@ -5,6 +5,7 @@ import '../api/api.dart';
 import '../api/models.dart' show Session;
 import 'git.dart' show GitOperation, GitStatus;
 import 'paths.dart';
+import 'session_list.dart' show visibleSessions;
 
 /// 常用排除預設。
 const poolExcludePresets = <String>[
@@ -2009,16 +2010,18 @@ PoolReplica? matchReplicaForPath(List<PoolReplica> replicas, String? workPath) {
   return best;
 }
 
-/// 工作目錄在 [replica] 裡的所有會話（供清單副行計數與詳情頁「关联会话」使用）：先排還在跑的、再依建立時間新到舊；
-/// 附屬終端與隱藏的不算；優先依 `session.poolReplicaId` 比對，再以 [workPathOf] 比對副本目錄。
+/// 工作目錄在 [replica] 裡的關聯會話（供清單副行計數與詳情頁「关联会话」使用）：先在全部會話上以
+/// [visibleSessions] 合併被恢復接續與同一對話的舊紀錄並排除隱藏項，再依 `session.poolReplicaId` 或
+/// [workPathOf] 挑選（附屬終端不算），最後先排還在跑的、再依建立時間新到舊。
 List<Session> poolReplicaSessions(
   PoolReplica replica,
   Iterable<Session> sessions,
   String? Function(Session) workPathOf,
 ) {
+  final all = sessions is List<Session> ? sessions : sessions.toList();
   final matched = <Session>[];
-  for (final session in sessions) {
-    if (session.parent != null || session.hiddenAt != null) continue;
+  for (final session in visibleSessions(all, null)) {
+    if (session.parent != null) continue;
     final byId = session.poolReplicaId != null && session.poolReplicaId == replica.id;
     if (!byId && matchReplicaForPath([replica], workPathOf(session)) == null) continue;
     matched.add(session);
@@ -2032,19 +2035,21 @@ List<Session> poolReplicaSessions(
   return matched;
 }
 
-/// 工作目錄在 [replica] 裡的代表會話（副本頁「打开会话」）：取 [poolReplicaSessions] 的第一筆。
+/// 工作目錄在 [replica] 裡的代表會話（副本頁「打开会话」）：取 [poolReplicaSessions] 的第一筆（已合併接續紀錄）。
 Session? poolReplicaSession(PoolReplica replica, Iterable<Session> sessions, String? Function(Session) workPathOf) {
   final list = poolReplicaSessions(replica, sessions, workPathOf);
   return list.isEmpty ? null : list.first;
 }
 
-/// 尋找本機（A）指定專案底下最合適的本機會話（非中轉、非子會話、未隱藏）：還在跑的優先，其次最新建立。
+/// 尋找本機（A）指定專案底下最合適的本機會話（先以 [visibleSessions] 合併接續與隱藏紀錄，再排除中轉與子會話）：
+/// 還在跑的優先，其次最新建立。
 Session? poolLocalProjectSession(String projectId, Iterable<Session> sessions) {
+  final all = sessions is List<Session> ? sessions : sessions.toList();
   Session? best;
-  for (final session in sessions) {
+  for (final session in visibleSessions(all, null)) {
     if (session.server != null && session.server!.isNotEmpty) continue;
     if (session.projectId != projectId) continue;
-    if (session.parent != null || session.hiddenAt != null) continue;
+    if (session.parent != null) continue;
     final running = session.status == 'running';
     final bestRunning = best?.status == 'running';
     if (best == null || (running && !bestRunning) || (running == bestRunning && session.createdAt > best.createdAt)) {

@@ -1942,6 +1942,73 @@ void main() {
       expect(list.map((s) => s.id).toList(), ['s-run', 's-end-new']);
       expect(poolLocalProjectSession('p-a', [sRemote, sLocal])?.id, 's-local');
 
+      // 恢復接續合併：四筆依序接續只剩最新一筆，不同對話、執行中舊筆、隱藏最新筆與無 agentSessionId 終端皆符合 visibleSessions 規則。
+      Session mkSession(
+        String id, {
+        required int createdAt,
+        String status = 'exited',
+        String agent = 'claude',
+        String projectId = 'p-rep',
+        String? replicaId = 'rep-1',
+        String? replaces,
+        String? agentSessionId,
+        int? hiddenAt,
+      }) => Session.fromJson({
+        'id': id,
+        'projectId': projectId,
+        'agent': agent,
+        'status': status,
+        'title': id,
+        'createdAt': createdAt,
+        'poolReplicaId': ?replicaId,
+        'replaces': ?replaces,
+        'agentSessionId': ?agentSessionId,
+        'hiddenAt': ?hiddenAt,
+      });
+
+      final chain = [
+        mkSession('c1', createdAt: 10, agentSessionId: 'cli-1'),
+        mkSession('c2', createdAt: 20, replaces: 'c1', agentSessionId: 'cli-1'),
+        mkSession('c3', createdAt: 30, replaces: 'c2', agentSessionId: 'cli-1'),
+        mkSession('c4', createdAt: 40, replaces: 'c3', agentSessionId: 'cli-1'),
+      ];
+      expect(poolReplicaSessions(rep, chain, (_) => null).map((s) => s.id).toList(), ['c4']);
+      expect(poolReplicaSession(rep, chain, (_) => null)?.id, 'c4');
+      expect(poolLocalProjectSession('p-rep', chain)?.id, 'c4');
+
+      // 兩個不同的對話仍是兩筆。
+      final twoConvs = [...chain, mkSession('d1', createdAt: 25, agentSessionId: 'cli-2')];
+      expect(poolReplicaSessions(rep, twoConvs, (_) => null).map((s) => s.id).toList(), ['c4', 'd1']);
+
+      // 同一對話較舊的那筆仍在執行時兩筆都留，且執行中的排在前。
+      final olderRunning = [
+        mkSession('r1', createdAt: 10, status: 'running', agentSessionId: 'cli-run'),
+        mkSession('r2', createdAt: 20, status: 'exited', replaces: 'r1', agentSessionId: 'cli-run'),
+      ];
+      expect(poolReplicaSessions(rep, olderRunning, (_) => null).map((s) => s.id).toList(), ['r1', 'r2']);
+
+      // 最新一筆已隱藏時，舊的不冒出來（且先在全部會話上合併，即使最新一筆不在該副本內也不會讓舊筆冒出）。
+      final hiddenLatest = [
+        mkSession('h1', createdAt: 10, agentSessionId: 'cli-hid'),
+        mkSession('h2', createdAt: 20, replaces: 'h1', agentSessionId: 'cli-hid', hiddenAt: 25),
+      ];
+      expect(poolReplicaSessions(rep, hiddenLatest, (_) => null), isEmpty);
+      expect(poolReplicaSession(rep, hiddenLatest, (_) => null), isNull);
+      expect(poolLocalProjectSession('p-rep', hiddenLatest), isNull);
+
+      final hiddenElsewhere = [
+        mkSession('e1', createdAt: 10, agentSessionId: 'cli-else'),
+        mkSession('e2', createdAt: 20, replicaId: null, replaces: 'e1', agentSessionId: 'cli-else', hiddenAt: 25),
+      ];
+      expect(poolReplicaSessions(rep, hiddenElsewhere, (_) => null), isEmpty);
+
+      // 沒有 agentSessionId 的終端會話不互相合併。
+      final terminals = [
+        mkSession('t1', createdAt: 10, agent: 'terminal'),
+        mkSession('t2', createdAt: 20, agent: 'terminal'),
+      ];
+      expect(poolReplicaSessions(rep, terminals, (_) => null).map((s) => s.id).toList(), ['t2', 't1']);
+
       expect(PoolLocalGitSummary.tryParse(null), isNull);
       expect(poolLocalGitDirtyText(PoolLocalGitSummary.tryParse(const {'repo': false})), isNull);
       expect(
