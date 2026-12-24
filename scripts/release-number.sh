@@ -1058,6 +1058,8 @@ function cmdReserve(pos, opts) {
   const base = opts.base || (line === 'core' ? info.core_base : info.app_base);
   const pushedTag = opts['pushed-tag'] === 'true';
   if (pushedTag && !opts.version) fail('--pushed-tag requires --version');
+  // 草稿的描述檔上傳之前，靠內文認出它是從哪個提交建立的；公開時內文換成更新說明。
+  const draftBody = pushedTag ? `Commit: ${commitFull}` : '';
 
   for (let attempt = 1; attempt <= 5; attempt++) {
     const releases = listReleases(3);
@@ -1116,8 +1118,8 @@ function cmdReserve(pos, opts) {
       // 若同 tag 已有 draft（例如上次建 draft 但尚未寫進 meta），直接沿用。
       const existingDraft = releases.find((r) => r && r.draft && r.tag_name === tag);
       if (existingDraft) {
-        // 到這裡表示描述檔記的不是這個提交，或上次還沒上傳描述檔就中斷；後者看建立草稿時記的提交。
-        if (pushedTag && (readReleaseMeta(line, existingDraft, ver) || existingDraft.target_commitish !== commitFull)) {
+        // 到這裡表示描述檔記的不是這個提交，或上次還沒上傳描述檔就中斷；後者看建立草稿時寫在內文的提交。
+        if (pushedTag && (readReleaseMeta(line, existingDraft, ver) || existingDraft.body !== draftBody)) {
           fail(`the draft release ${tag} was not created from ${commitShort}; delete it first`);
         }
         const meta = buildInitialMeta(line, channel, ver, commitShort, info, serverVersion, platforms, minCore, sinceCommit);
@@ -1202,11 +1204,12 @@ function cmdReserve(pos, opts) {
     const createRes = api('POST', `/repos/${REPO}/releases`, {
       tag_name: tag,
       name: releaseTitle(line, channel, ver),
-      body: '',
+      body: draftBody,
       prerelease: channel !== 'stable',
       draft: true,
       make_latest: 'false',
-      ...(pushedTag ? { target_commitish: commitFull } : {}),
+      // 不帶 target_commitish：標籤已經存在，這個欄位沒有作用；帶了反而會在 main 的工作流檔案之後又有改動時，
+      // 被 GitHub 以 403 拒絕（內建權杖不能取得 workflows 權限）。
     });
     if (createRes.status !== 201 || !createRes.json?.id) {
       fail(`cannot create draft release for ${tag} (${createRes.status})`);
