@@ -34,6 +34,8 @@ mod history;
 mod journal;
 mod names;
 #[cfg(any(unix, windows))]
+mod notices;
+#[cfg(any(unix, windows))]
 mod receive;
 #[cfg(any(unix, windows))]
 mod recover;

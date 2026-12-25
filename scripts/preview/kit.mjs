@@ -757,6 +757,16 @@ export async function openApp(browser, backend, view, { hash, takeInput = true }
   return page;
 }
 
+/// 從空白頁打開帶 `#` 的網址，跟沒有開著頁面時點通知一樣。已登入的頁面直接換 `#` 再重新載入的話，連結會在重新載入前就被處理掉。
+export async function openFresh(page, backend, view, hash) {
+  await page.goto('about:blank');
+  await page.goto(`${backend.url}/${hash}`);
+  await page.waitForSelector('flutter-view', { timeout: 30000 });
+  await page.waitForTimeout(1200);
+  await enableSemantics(page);
+  await takeInputHere(page, view);
+}
+
 /// 輸入權在別的裝置上時（新的分頁算另一台）：按「切换到这台」，有確認對話框時按「确认切换」。
 export async function takeInputHere(page, view) {
   const button = await find(page, '切换到这台', { timeout: 2500, role: 'button', exact: true }).catch(() => null);

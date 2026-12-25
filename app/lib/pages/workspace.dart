@@ -42,6 +42,7 @@ import '../cli/index.dart' show clis;
 import '../logic/composer.dart' show pillsOf;
 import '../logic/dispatch.dart' show canUpgradeToTeam;
 import '../logic/app_link.dart';
+import '../logic/page_route.dart';
 import '../logic/compat.dart';
 import '../logic/client_update.dart' show updatedText;
 import '../logic/memory_guard.dart' show MemoryGuardInAppNotifier, MemoryGuardIncident, memoryGuardInAppNotice;
@@ -549,11 +550,24 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
     if (_mobile == null || _linkSwitching || workspace.switching) return true;
     final servers = workspace.servers;
     final active = servers.active?.id;
+    final pool = link.pool;
+    // 共享資料夾：它所在的那台就是目前的根（relay 是 null），或是連得上的中轉。
+    final poolSpace = pool == null || !workspace.settled
+        ? null
+        : workspace.spaces
+              .where(
+                (space) =>
+                    space.link != Link.offline &&
+                    (space.relay == null ? active : space.remote?.backendId ?? space.info?.backendId) == pool.server,
+              )
+              .firstOrNull;
+    // 「共享文件夹」能不能開要看那台的功能旗標：讀到之前等著。
+    if (poolSpace != null && poolSpace.info == null && poolSpace.infoError == null) return true;
     final step = nextLinkStep(
       link,
       saved: [for (final server in servers.list) server.id],
       active: active,
-      found: workspace.session(link.session) != null,
+      found: pool != null ? poolSpace != null : workspace.session(link.session!) != null,
       settled: workspace.settled,
       tried: links.tried,
     );
@@ -562,7 +576,12 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
         return true;
       case LinkOpen():
         links.done();
-        _openLinked(link.session, result: link.result);
+        if (pool != null) {
+          unawaited(_openLinkedPool(pool, poolSpace!.relay));
+          // 詳情蓋在上面，底下照常打開上次看的會話。
+          return false;
+        }
+        _openLinked(link.session!, result: link.result);
         return true;
       case LinkSwitch(:final server):
         links.switched(server, active);
@@ -572,11 +591,18 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
         return true;
       case LinkMissingSession():
         links.done();
-        _notice('无法打开该会话', '未找到该会话，可能已删除。');
+        if (pool != null) {
+          _notice('无法打开该共享文件夹', '当前无法连接它所在的服务器。');
+        } else {
+          _notice('无法打开该会话', '未找到该会话，可能已删除。');
+        }
         return false;
       case LinkMissingServer():
         links.done();
-        _notice('无法打开该会话', '此设备未保存该会话所在的服务器。可在「设置 → 本设备 → 已保存的服务器」添加直接连接。');
+        _notice(
+          pool != null ? '无法打开该共享文件夹' : '无法打开该会话',
+          '此设备未保存${pool != null ? '它' : '该会话'}所在的服务器。可在「设置 → 本设备 → 已保存的服务器」添加直接连接。',
+        );
         return false;
       case LinkDrop():
         links.done();
@@ -599,6 +625,20 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       }
     }
     _select(id);
+  }
+
+  /// 打開網址說的共享資料夾：蓋在上面的頁先收起，再打開設定裡它的詳情；[relay] 是它在哪一台中轉（null 是目前的根）。
+  Future<void> _openLinkedPool(PoolRoute pool, String? relay) async {
+    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    if (Navigator.of(context).canPop()) await _unmountRoot();
+    if (!mounted) return;
+    _settings(
+      section: SectionId.sharedFolders,
+      viewed: relay,
+      poolReplicaId: pool.replica ? pool.id : null,
+      poolShare: pool.replica ? null : (id: pool.id, name: ''),
+    );
   }
 
   /// 為了網址換到那台：草稿先存好、收起抽屜，再由工作區先卸載會話（收起蓋著的頁，見 [_unmountRoot]）、關掉連線，連上那台。換好
@@ -1454,12 +1494,13 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
 
   /// 打開設定（會話欄底部的「设置」；那台伺服器一組的「管理服务器…」「重新连接」打開「服务器」裡那一台；底部「有未识别的
   /// 记录」那一行打開「对话解析」裡那個 CLI；會話內共享同步浮層打開「共享文件夹」裡那個副本）。
-  /// 打開設定；[item] 是要定位的那一個設定項（與 [section] 一起給）。
+  /// 打開設定；[item] 是要定位的那一個設定項（與 [section] 一起給）；[viewed] 是最上面先選好的那台中轉。
   void _settings({
     String? server,
     SectionId? section,
     String? item,
     String? parser,
+    String? viewed,
     String? poolReplicaId,
     ({String id, String name})? poolShare,
   }) {
@@ -1474,6 +1515,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       targetId: item,
       server: server,
       parser: parser,
+      viewed: viewed,
       poolReplicaId: poolReplicaId,
       poolShare: poolShare,
       // 設定 → Agent 的「仍在使用旧配置的会话」：點了打開那個會話（設定已收起）。

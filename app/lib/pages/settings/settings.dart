@@ -311,7 +311,9 @@ class SettingsController extends ChangeNotifier {
   final _remoteError = <String, String>{};
 
   BackendInfo? get scopedInfo => infoFor(viewed);
-  BackendInfo? infoFor(String? server) => server == null ? localInfo : _remote[server];
+
+  /// 設定自己還沒問到時沿用工作區讀到的：剛打開就能照功能旗標直接進指定的那一類（手機上第一格就推入，不等 `/info`）。
+  BackendInfo? infoFor(String? server) => (server == null ? localInfo : _remote[server]) ?? spaceFor(server)?.info;
 
   /// 那台的工作區（本機或經本機轉的那台）。
   ServerSpace? spaceFor(String? server) => server == null
@@ -856,7 +858,7 @@ class _SettingAnchorState extends State<SettingAnchor> {
 }
 
 /// 打開設定（會話欄的「设置」）。[section] 直接打開某一類；[server] 是「服务器」裡直接打開的那一台（會話欄那台一組
-/// 的「管理服务器…」）；[parser] 是「对话解析」裡直接打開的那個 CLI（會話欄底部「有未识别的记录」那一行）。
+/// 的「管理服务器…」）；[viewed] 是最上面先選好的那台中轉；[parser] 是「对话解析」裡直接打開的那個 CLI（會話欄底部「有未识别的记录」那一行）。
 Future<void> showSettings(
   BuildContext context, {
   required Workspace workspace,
@@ -866,6 +868,7 @@ Future<void> showSettings(
   String? targetId,
   String? server,
   String? parser,
+  String? viewed,
   String? poolReplicaId,
   ({String id, String name})? poolShare,
   void Function(Session session)? onOpenSession,
@@ -910,6 +913,7 @@ Future<void> showSettings(
         ..onNewReplicaSession = onNewReplicaSession
         .._pendingPoolReplicaId = poolReplicaId
         .._pendingPoolShare = poolShare;
+  if (viewed != null) controller.pick(viewed);
   String? initialPlugin;
   if (section == SectionId.plugins && highlightItemId != null) {
     initialPlugin = pluginForSettingItem(controller, highlightItemId);
