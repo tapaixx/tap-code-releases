@@ -273,6 +273,9 @@ void main() {
     await _settle(tester);
     // 冷啟動：詳情蓋在上面，底下照常打開上次看的會話。
     expect(tester.widget<PoolShareDetailPage>(find.byType(PoolShareDetailPage)).shareId, 'f1');
+    // 有待處理的寫回衝突時，由詳情接著打開處理頁（這裡的詳情讀不到，還沒問過），而且只給一次。
+    final take = tester.widget<PoolShareDetailPage>(find.byType(PoolShareDetailPage)).takeConflict!;
+    expect([take(), take()], [true, false]);
     expect(prefs.lastSession, 'a1');
     expect(AppLinks.instance.pending, isNull);
 

@@ -657,13 +657,13 @@ void main() {
 
     expect(find.text('共享目录在「dev-linux」上有待处理的写回冲突，同步已暂停；仍可在本地副本继续对话。'), findsOneWidget);
     expect(find.textContaining('你仍可'), findsNothing);
-    expect(find.text('A 端冲突'), findsOneWidget);
+    expect(find.text('来源有冲突'), findsOneWidget);
 
     // 點擊 × 暫時收起提示條，狀態列膠囊仍在
     await tester.tap(find.bySemanticsLabel('暂时收起冲突提示'));
     await tester.pump();
     expect(find.textContaining('共享目录在「dev-linux」上有待处理的写回冲突'), findsNothing);
-    expect(find.text('A 端冲突'), findsOneWidget);
+    expect(find.text('来源有冲突'), findsOneWidget);
   });
 
   testWidgets('會話同步膠囊與浮層：來源切換分支顯示切換按鈕、切換中停用、失敗在面板內顯示後端錯誤', (tester) async {

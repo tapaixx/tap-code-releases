@@ -53,9 +53,8 @@ await run(async ({ backend: a, report, opts, eachView }) => {
         };
 
         await openFresh(page, a, view, `#/pool/share/${share}?server=${aId}`);
-        await waitText(page, '写回冲突', { timeout: 20000 });
-        await tap((n) => n.role === 'button' && /处理.*冲突|去处理/.test(n.label), { nth: 0 });
-        await waitText(page, '写回已停止', { timeout: 15000 });
+        // 通知的網址直接到處理頁。
+        await find(page, '确认处理并恢复同步', { role: 'button', timeout: 20000 });
         await tap('查看差异', { role: 'button', nth: 0 });
         check('差異寫明哪一邊是哪一邊', await has(page, '− 本机当前内容，＋ 「dev-linux」推送的内容'));
         await sleep(800);

@@ -789,8 +789,14 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   var _poolPushing = false;
   var _poolSwitching = false;
 
+  /// 正在讀要推送的改動（還沒開始推送）。
+  var _poolPushPreparing = false;
+
   /// 推送前確認開著（不算推送中，只擋住再按一次）。
   var _poolPushConfirming = false;
+
+  /// 推送前確認時填的提交說明；取消或推送沒成時留著。
+  final _poolPushMessage = TextEditingController();
   PoolActionOutcome? _poolPushOutcome;
   String? _poolUnpushedDismissed;
 
@@ -952,7 +958,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         _poolOutcome = poolUpdateErrorOutcome(err);
       });
     }
-    unawaited(_loadPoolSync(_currentSessionWorkPath, force: true));
+    _reloadAfterPool();
   }
 
   /// 「推送并写回本机」：先列出會提交的檔請使用者確認（舊版執行內核沒有這一步，照舊直接推送），再提交並推送遠端工作區
@@ -961,7 +967,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     final replica = _poolReplica;
     if (replica == null || _poolPushing || _poolPushConfirming) return;
     setState(() {
-      _poolPushing = true;
+      _poolPushing = _poolPushPreparing = true;
       _poolPushOutcome = null;
     });
     try {
@@ -975,17 +981,27 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       if (preview != null) {
         // 確認畫面開著時還沒開始推送：同步浮層的按鈕先恢復原樣，確認後才寫「正在推送…」。
         setState(() {
-          _poolPushing = false;
+          _poolPushing = _poolPushPreparing = false;
           _poolPushConfirming = true;
         });
-        final confirmed = await showPoolPushSheet(context, preview: preview, target: _poolServerName);
+        final confirmed = await showPoolPushSheet(
+          context,
+          preview: preview,
+          target: _poolServerName,
+          message: _poolPushMessage,
+          readDiff: (path) => _activePoolApi.remoteReplicaPushDiff(replica.id, path, serverId: _proxyServerId),
+        );
         _poolPushConfirming = false;
         if (!mounted || !confirmed) return;
-        setState(() => _poolPushing = true);
       }
+      setState(() {
+        _poolPushing = true;
+        _poolPushPreparing = false;
+      });
       final result = await _activePoolApi.remoteReplicaPush(
         replica.id,
         serverId: _proxyServerId,
+        message: _poolPushMessage.text,
         expect: preview?.fingerprint,
         queue: _proxyServerId == null && replica.queuesPush,
       );
@@ -995,6 +1011,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         _poolPushing = false;
         if (result.replica case final next? when next.id == replica.id) _poolReplica = next;
         _poolPushOutcome = outcome.ok ? null : outcome;
+        _poolPushMessage.clear();
       });
       if (outcome.ok) {
         showToast(context, outcome.text, success: true);
@@ -1002,11 +1019,11 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _poolPushing = false;
+        _poolPushing = _poolPushPreparing = false;
         _poolPushOutcome = poolPushErrorOutcome(err);
       });
     }
-    unawaited(_loadPoolSync(_currentSessionWorkPath, force: true));
+    _reloadAfterPool();
   }
 
   /// 切換副本到來源分支（`POST /pool/replicas/{id}/switch` 或主導端代理路由）；失敗在同步浮層內顯示後端 `error`。
@@ -1035,8 +1052,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         _poolError = null;
       });
       showToast(context, outcome.text, success: outcome.ok);
-      // 切換分支成功後立刻重讀此會話的 Git 狀態，讓下方狀態列與右側欄「Git」的分支名立即與面板一致。
-      unawaited(_git?.refresh());
     } catch (err) {
       if (!mounted) return;
       setState(() {
@@ -1044,6 +1059,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         _poolError = err is ApiError ? err.message : '$err';
       });
     }
+    _reloadAfterPool();
+  }
+
+  /// 更新、推送或切換分支之後（沒成功時本地狀態也可能已變）：一併重讀 Git 狀態，讓狀態列與右側欄「Git」的分支、未推送提交數
+  /// 立即與共享狀態一致。
+  void _reloadAfterPool() {
+    unawaited(_git?.refresh());
     unawaited(_loadPoolSync(_currentSessionWorkPath, force: true));
   }
 
@@ -1780,6 +1802,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _draft.removeListener(_typingChanged);
     _draft.removeListener(_saveDraft);
     _draft.dispose();
+    _poolPushMessage.dispose();
     _petStage.dispose();
     _focus.dispose();
     _termFocus.dispose();
@@ -7751,7 +7774,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                       PoolUnpushedNoticeBar(
                                         dirty: _poolReplica!.local?.dirty ?? 0,
                                         ahead: _poolReplica!.local?.ahead ?? 0,
+                                        source: _isLocalOwnerView ? null : _poolServerName,
                                         pushing: _poolPushing,
+                                        preparing: _poolPushPreparing,
                                         offline: _poolPushOffline,
                                         outcome: _poolPushOutcome,
                                         onPush: () => unawaited(_pushPoolReplica()),

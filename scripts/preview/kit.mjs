@@ -550,6 +550,12 @@ function resolveCandidate(result, target, { nth } = {}) {
   return matches[0];
 }
 
+/// 設定的「共享文件夹」裡，別台共享的 [name] 那一列（整列就是同步詳情的入口）；不給 [name] 時是任何一列。
+export const replicaRow = (name) => (node) =>
+  node.role === 'button' &&
+  node.label.endsWith('点击查看同步状态') &&
+  (name === undefined || node.label.includes(`的共享文件夹 ${name}，`));
+
 /// 找一個節點：先等完全相符（score=0），在 exactWait 毫秒內未出現才退回開頭相符或包含；
 /// 同分有兩個以上候選時報錯並列出候選（除非指定 nth）；逾時丟出錯誤並附上目前的讀屏標籤清單。
 export async function find(page, target, { timeout = 10000, exactWait, nth, ...match } = {}) {

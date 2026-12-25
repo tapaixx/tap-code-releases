@@ -2,11 +2,14 @@
 // 共享資料夾通知的預覽（電腦 1280×860／手機 390×844 × 淺色／深色），接兩台真的測試後端：A（kit 開的那台，頁面連它，共享資料夾）與
 // B（這裡另開的第二台，取得副本並推送）。A 沒有頁面在眼前時，用寫回前的掛勾改掉同一個檔製造衝突：
 // 1. A 的通知串流收到一則「已停止写回」，網址指到這個共享。
-// 2. 用通知的網址打開頁面，直達共享詳情（寫著衝突）；網址改回正在看的會話。
-// 3. 頁面開著時再點同一則（改網址的 #）：關掉詳情後一樣打開。
+// 2. 用通知的網址打開頁面，直接到衝突的處理頁，返回是共享詳情；網址改回正在看的會話。
+// 3. 頁面開著時再點同一則（改網址的 #）：關掉之後一樣打開。
 import fs from 'node:fs';
 import path from 'node:path';
-import { find, openFresh, run, sleep, startBackend, until, waitText } from './kit.mjs';
+import { click, find, openFresh, run, sleep, startBackend, until, waitText } from './kit.mjs';
+
+/// 只有衝突的處理頁才有的主按鈕（詳情頁的橫幅也寫「写回已停止」）。
+const RESOLVE = '确认处理并恢复同步';
 
 const has = (page, target, match = {}) =>
   find(page, target, { timeout: 5000, ...match }).then(
@@ -54,19 +57,25 @@ await run(async ({ backend: a, report, opts, eachView }) => {
       async ({ page, view, shoot, check }) => {
         const name = `api-core-${view.id}`;
         await openFresh(page, a, view, link);
-        await waitText(page, '写回冲突', { timeout: 20000 });
-        check('通知的網址直達共享詳情', await has(page, name));
+        check('通知的網址直接到衝突的處理頁', await has(page, RESOLVE, { role: 'button', timeout: 20000 }));
         await shoot('01-from-notice');
         check(
           '網址不再停在通知的位置',
           !(await page.evaluate(() => location.hash)).startsWith('#/pool/'),
           await page.evaluate(() => location.hash),
         );
+        await click(page, view, view.mobile ? `返回${name}` : '返回上一层', { role: 'button', exact: true });
+        await waitText(page, RESOLVE, { gone: true });
+        await sleep(1500);
+        check(
+          '返回後是共享詳情，不再自動打開',
+          (await has(page, '处理冲突', { role: 'button', nth: 0 })) && !(await has(page, RESOLVE, { timeout: 500 })),
+        );
+        await shoot('01b-back');
         await page.keyboard.press('Escape');
         await sleep(600);
         await page.evaluate((hash) => (location.hash = hash), `/pool/share/${share}?server=${aId}`);
-        await waitText(page, '写回冲突', { timeout: 20000 });
-        check('頁面開著時再點一次一樣直達', await has(page, name));
+        check('頁面開著時再點一次一樣直達', await has(page, RESOLVE, { role: 'button', timeout: 20000 }));
         await sleep(600);
         await shoot('02-again');
       },

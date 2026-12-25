@@ -1274,7 +1274,8 @@ class _NewDraftState extends State<NewDraft> {
     }
   }
 
-  Future<void> _openAuthorizeForProject(Project project, {String? focusServerId}) async {
+  /// 打開授權面板；[focusServerId] 是「执行位置」選的遠端。關閉後那一台已授權時回 true。
+  Future<bool> _openAuthorizeForProject(Project project, {String? focusServerId}) async {
     // 電腦版彈窗（PopupRoute）開啟期間會以 BlockSemantics 暫時卸載底層讀屏輸入框；先釋放焦點，避免關閉彈窗後焦點未經歷重新掛載而使網頁版文字宿主失聯。
     _focus.unfocus();
     final updated = await showPoolAuthorizeSheet(
@@ -1286,7 +1287,7 @@ class _NewDraftState extends State<NewDraft> {
         if (_poolSpace != null) unawaited(_loadPoolReplicas(_poolSpace!));
       },
     );
-    if (!mounted) return;
+    if (!mounted) return false;
     if (updated != null) {
       setState(() {
         final idx = _localShares.indexWhere((s) => s.id == updated.id);
@@ -1296,6 +1297,16 @@ class _NewDraftState extends State<NewDraft> {
       });
     }
     if (_poolSpace != null) unawaited(_loadPoolReplicas(_poolSpace!));
+    if (focusServerId == null) return false;
+    final remote = _workspace.spaceForServer(focusServerId)?.remote;
+    final authorized = isServerAuthorizedOnShare(
+      updated,
+      serverId: focusServerId,
+      backendId: remote?.backendId,
+      peers: _localPeers,
+    );
+    if (authorized) showToast(context, '已授权「${remote?.name ?? '远程内核'}」执行此项目', success: true);
+    return authorized;
   }
 
   void _openPoolGuide() {
@@ -2012,8 +2023,10 @@ class _NewDraftState extends State<NewDraft> {
       return;
     }
     if (now.remoteExecution && !now.remoteAuthorized && project != null) {
-      await _openAuthorizeForProject(project, focusServerId: now.executionServerId);
-      return;
+      // 按了送出才發現還沒授權：授權好就接著送出，取消時留著草稿。
+      if (!await _openAuthorizeForProject(project, focusServerId: now.executionServerId)) return;
+      if (!mounted || !_derive().remoteAuthorized) return;
+      return _send(branchChoice: branchChoice, archiveConfirm: archiveConfirm);
     }
     // 接著最近的對話時可以不寫第一句話（恢復了再說）。
     if (!now.plain && widget.text.text.trim().isEmpty && !now.resumeOn) return;
@@ -2757,11 +2770,13 @@ class _NewDraftState extends State<NewDraft> {
           );
     // 底行左側：項目、方案標記（多方案時）、CLI、審批模式；手機上審批模式僅顯示 32px 盾牌圖示，
     // 讓出空間優先完整顯示項目與 CLI 名稱，名稱過長時才按比例截斷且不換成兩行。
+    // 選了遠端時「执行位置」多留一些，看得到是哪一台；CLI 有自己的圖示，先縮它。
+    final remotePicked = mobile && now.executionServerId != null;
     final picks = <(Widget, bool, double)>[
       (projectChip, true, mobile ? 56 * k : 0),
-      if (execChip != null) (execChip, true, mobile ? 48 * k : 0),
+      if (execChip != null) (execChip, true, mobile ? (remotePicked ? 84 : 48) * k : 0),
       if (planned) (_Editing(editing == planLead ? '统筹' : '方案 ${planLetters[editing]}'), false, 0),
-      (cliChip, true, (mobile ? 64 : 84) * k),
+      (cliChip, true, (remotePicked ? 44 : (mobile ? 64 : 84)) * k),
       if (modeChip != null) (modeChip, !mobile, 0),
     ];
     final pickRow = _ShrinkRow(

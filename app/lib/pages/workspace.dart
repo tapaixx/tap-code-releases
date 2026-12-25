@@ -637,7 +637,8 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       section: SectionId.sharedFolders,
       viewed: relay,
       poolReplicaId: pool.replica ? pool.id : null,
-      poolShare: pool.replica ? null : (id: pool.id, name: ''),
+      // 通知說停止寫回時，要處理的就是那個衝突：直接到處理頁。
+      poolShare: pool.replica ? null : (id: pool.id, name: '', conflict: true),
     );
   }
 
@@ -1502,7 +1503,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
     String? parser,
     String? viewed,
     String? poolReplicaId,
-    ({String id, String name})? poolShare,
+    ({String id, String name, bool conflict})? poolShare,
   }) {
     setState(() => _drawer = false);
     SettingsController? opened;
@@ -2036,7 +2037,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
                                   _settings(section: SectionId.sharedFolders, poolReplicaId: replicaId),
                               onOpenPoolShare: (shareId, shareName) => _settings(
                                 section: SectionId.sharedFolders,
-                                poolShare: (id: shareId, name: shareName),
+                                poolShare: (id: shareId, name: shareName, conflict: false),
                               ),
                               onNewLocalProjectSession: item.ownerProjectId != null
                                   ? () => _openNew(projectId: item.ownerProjectId)

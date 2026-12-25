@@ -506,8 +506,8 @@ void main() {
       final conflict = resolvePoolSessionSync(rReady, effectiveState: 'blocked');
       expect(conflict.kind, PoolSessionSyncKind.conflict);
       expect(conflict.isConflict, isTrue);
-      expect(conflict.desktopLabel, '共享 · A 端冲突');
-      expect(conflict.mobileLabel, 'A 端冲突');
+      expect(conflict.desktopLabel, '共享 · 来源有冲突');
+      expect(conflict.mobileLabel, '来源有冲突');
 
       final disconnected = resolvePoolSessionSync(rClonedOffline);
       expect(disconnected.kind, PoolSessionSyncKind.disconnected);
@@ -543,13 +543,13 @@ void main() {
       );
       expect(rejected.kind, PoolSessionSyncKind.rejected);
       expect(rejected.detail, contains('不允许符号链接：evil-link'));
-      expect(rejected.detail, contains('A 端目录与提交未改动'));
+      expect(rejected.detail, contains('来源目录与提交未改动'));
     });
 
     test('副本與推送文案、A 端衝突原因轉寫與相對時間「前」字正確', () {
       expect(poolReplicaStateLabel('not_cloned'), '尚未取得');
       expect(poolReplicaStateLabel('ready'), '已取得');
-      expect(poolReplicaStateLabel('blocked'), 'A 端有待处理的冲突');
+      expect(poolReplicaStateLabel('blocked'), '来源有待处理的冲突');
       expect(poolReplicaStateLabel('disconnected'), '连接已断开');
       expect(poolReplicaStateLabel('revoked'), '已撤销访问');
       expect(poolReplicaStateLabel('rebuilt'), '共享历史已重建');
@@ -798,7 +798,7 @@ void main() {
       final rejected = poolPushOutcome(pushed('not_received', message: '包含符号链接 link.txt'), serverName: 'dev-linux');
       expect(rejected.tone, PoolOutcomeTone.error);
       expect(rejected.title, '「dev-linux」未收下这次推送');
-      expect(rejected.text, '包含符号链接 link.txt。A 端目录与提交未改动。');
+      expect(rejected.text, '包含符号链接 link.txt。来源目录与提交未改动。');
       expect(poolPushOutcome(pushed('unknown'), serverName: 'dev-linux').title, '结果待确认');
       expect(poolPushOutcome(const PoolPushResult(), serverName: 'dev-linux').title, '结果待确认');
 

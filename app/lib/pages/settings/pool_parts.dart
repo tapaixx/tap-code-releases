@@ -13,7 +13,7 @@ import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart';
 import '../../ui/controls.dart';
 import '../../ui/float_portal.dart';
-import '../../ui/form.dart' show cssPx;
+import '../../ui/form.dart' show cssPx, Disclosure;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/metric_cards.dart' show MetricPill, MetricTone, MiniProgress;
@@ -986,4 +986,27 @@ class PoolTransferLine extends StatelessWidget {
       },
     );
   }
+}
+
+/// 收起的次要內容，點標題展開；自己記著開合。
+class PoolFold extends StatefulWidget {
+  const PoolFold({super.key, required this.title, required this.child});
+
+  final String title;
+  final Widget child;
+
+  @override
+  State<PoolFold> createState() => _PoolFoldState();
+}
+
+class _PoolFoldState extends State<PoolFold> {
+  var _open = false;
+
+  @override
+  Widget build(BuildContext context) => Disclosure(
+    summary: widget.title,
+    open: _open,
+    onToggle: () => setState(() => _open = !_open),
+    child: widget.child,
+  );
 }

@@ -341,10 +341,11 @@ class SettingsController extends ChangeNotifier {
     return id;
   }
 
-  ({String id, String name})? _pendingPoolShare;
+  ({String id, String name, bool conflict})? _pendingPoolShare;
 
-  /// 一次性取出待展開的 A 端共享詳情（由 A 端遠端會話同步浮層「共享详情」帶入）。
-  ({String id, String name})? takePendingPoolShare() {
+  /// 一次性取出待展開的 A 端共享詳情（由 A 端遠端會話同步浮層「共享详情」或通知帶入）；`conflict` 時有待處理的寫回衝突就
+  /// 接著打開處理頁。
+  ({String id, String name, bool conflict})? takePendingPoolShare() {
     final share = _pendingPoolShare;
     _pendingPoolShare = null;
     return share;
@@ -870,7 +871,7 @@ Future<void> showSettings(
   String? parser,
   String? viewed,
   String? poolReplicaId,
-  ({String id, String name})? poolShare,
+  ({String id, String name, bool conflict})? poolShare,
   void Function(Session session)? onOpenSession,
   void Function(PoolReplica replica)? onNewReplicaSession,
   ValueChanged<SettingsController>? onReady,

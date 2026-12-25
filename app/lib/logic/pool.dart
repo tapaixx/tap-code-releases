@@ -684,11 +684,12 @@ class PoolResolveResult {
   final List<String> theirs;
 }
 
-/// 一個衝突檔案的內容對照（`GET …/transactions/{tx}/diff`）：`-` 是本機目前的內容，`+` 是推送過來的內容。
-class PoolConflictDiff {
-  const PoolConflictDiff({required this.kind, this.text = '', this.truncated = false});
+/// 一個檔案的差異。衝突檔案（`GET …/transactions/{tx}/diff`）：`-` 是本機目前的內容，`+` 是推送過來的內容；推送前的改動
+/// （`push-preview` 帶 `path`）：`-` 是目前的提交，`+` 是工作目錄。
+class PoolFileDiff {
+  const PoolFileDiff({required this.kind, this.text = '', this.truncated = false});
 
-  factory PoolConflictDiff.fromJson(Map<String, dynamic> json) => PoolConflictDiff(
+  factory PoolFileDiff.fromJson(Map<String, dynamic> json) => PoolFileDiff(
     kind: _as<String>(json['kind']) ?? 'text',
     text: _as<String>(json['diff']) ?? '',
     truncated: json['truncated'] == true,
@@ -699,11 +700,10 @@ class PoolConflictDiff {
   final String text;
   final bool truncated;
 
-  /// 沒有文字可對照時的說明。
+  /// 沒有文字可對照時的說明；`same` 的說明照畫面各自寫。
   String? get note => switch (kind) {
     'binary' => '二进制文件，无法显示差异。',
     'too_large' => '文件超过 1 MB，不显示差异。',
-    'same' => '两边内容相同，仅权限不同或已手动改为一致。',
     _ => null,
   };
 }
@@ -737,17 +737,33 @@ class PoolEvent {
 
 /// B 端來源伺服器摘要（`GET /pool/replicas` 的 `servers[]`，server/src/pool/http.rs:376）。
 class PoolSourceServer {
-  const PoolSourceServer({required this.id, required this.name, required this.connected, required this.paired});
+  const PoolSourceServer({
+    required this.id,
+    required this.name,
+    this.backendId = '',
+    required this.connected,
+    required this.paired,
+  });
 
   factory PoolSourceServer.fromJson(Map<String, dynamic> json) => PoolSourceServer(
     id: _as<String>(json['id']) ?? '',
     name: _as<String>(json['name']) ?? '',
+    backendId: _as<String>(json['backendId']) ?? '',
     connected: json['connected'] == true,
     paired: json['paired'] == true,
   );
 
   final String id;
   final String name;
+
+  /// 來源執行內核的識別；經反向通道登記的來源以它當 [id]，同一台可能另有一筆自己添加的伺服器。舊版後端沒有時是空字串。
+  final String backendId;
+
+  /// 同一台來源的共同識別。
+  String get machine => backendId.isNotEmpty ? backendId : id;
+
+  /// 來源主動連回來的登記（不是自己添加的伺服器）。
+  bool get isReverse => id == backendId;
   final bool connected;
   final bool paired;
 }
@@ -1698,7 +1714,14 @@ enum PoolOutcomeTone { success, neutral, warning, error }
 
 /// 一次更新或推送的結果（副本頁與會話提示共用同一套文字）。
 class PoolActionOutcome {
-  const PoolActionOutcome({required this.tone, required this.text, this.title, this.needsGit = false, this.guide});
+  const PoolActionOutcome({
+    required this.tone,
+    required this.text,
+    this.title,
+    this.needsGit = false,
+    this.reconfirm = false,
+    this.guide,
+  });
 
   final PoolOutcomeTone tone;
   final String? title;
@@ -1707,6 +1730,9 @@ class PoolActionOutcome {
   /// 下一步要到該副本的會話或右側欄「Git」處理（副本頁給「打开会话」或「新建会话」，會話提示給「在「Git」中处理」）。
   /// 更新與推送的結果不互相指向對方的按鈕：本地與來源分叉時兩個都完成不了。
   final bool needsGit;
+
+  /// 要推送的改動在確認後變了：下一步是重新確認目前的改動。
+  final bool reconfirm;
 
   /// 副本頁另寫的一行處理說明；[text] 已寫明怎麼處理時是 null。
   final String? guide;
@@ -1814,7 +1840,7 @@ PoolActionOutcome poolPushOutcome(PoolPushResult result, {required String server
       return PoolActionOutcome(
         tone: PoolOutcomeTone.error,
         title: '$source未收下这次推送',
-        text: raw.contains('未改动') ? raw : '${reason}A 端目录与提交未改动。',
+        text: raw.contains('未改动') ? raw : '$reason来源目录与提交未改动。',
       );
     case 'resolved':
       return PoolActionOutcome(
@@ -1855,6 +1881,7 @@ PoolActionOutcome poolPushErrorOutcome(Object err) {
       tone: PoolOutcomeTone.warning,
       title: '改动有变化，未推送',
       text: text.isNotEmpty ? text : '要提交的改动在确认后有变化，请重新确认后再推送。',
+      reconfirm: true,
     ),
     'conflicted' => PoolActionOutcome(
       tone: PoolOutcomeTone.warning,
@@ -1905,6 +1932,7 @@ class PoolPushPreview {
     this.ahead = 0,
     this.otherSessions = 0,
     this.fingerprint = '',
+    this.diffs = false,
   });
 
   factory PoolPushPreview.fromJson(Map<String, dynamic> json) => PoolPushPreview(
@@ -1920,6 +1948,7 @@ class PoolPushPreview {
     ahead: _int(json['ahead']) ?? 0,
     otherSessions: _int(json['otherSessions']) ?? 0,
     fingerprint: _as<String>(json['fingerprint']) ?? '',
+    diffs: json['diffs'] == true,
   );
 
   /// 最多 200 個；[total] 是全部的數量。
@@ -1936,6 +1965,9 @@ class PoolPushPreview {
   /// 同一個副本裡另有幾個執行中的會話。
   final int otherSessions;
   final String fingerprint;
+
+  /// 可以逐個檔案查看差異（舊版執行內核沒有）。
+  final bool diffs;
 
   /// 有未提交的改動：推送前會全部提交。
   bool get commits => total > 0;
@@ -2062,7 +2094,7 @@ String poolReplicaStateLabel(String state, {String? serverName}) {
     'disconnected' => '连接已断开',
     'disabled' => '$source未开启共享文件夹',
     'paused' => '$source已暂停共享',
-    'blocked' => 'A 端有待处理的冲突',
+    'blocked' => '$source有待处理的冲突',
     'revoked' => '已撤销访问',
     'missing' => '$source找不到共享的目录',
     'rebuilt' => '共享历史已重建',
@@ -2800,10 +2832,10 @@ PoolSessionSync resolvePoolSessionSync(
     final onOwner = localOwner || localShare != null;
     return PoolSessionSync(
       kind: PoolSessionSyncKind.conflict,
-      desktopLabel: onOwner ? '存在写回冲突' : '共享 · A 端冲突',
-      mobileLabel: onOwner ? '写回冲突' : 'A 端冲突',
-      semanticsStatus: onOwner ? '存在写回冲突' : 'A 端有待处理的冲突',
-      headline: onOwner ? '存在写回冲突' : 'A 端有待处理的冲突',
+      desktopLabel: onOwner ? '存在写回冲突' : '共享 · 来源有冲突',
+      mobileLabel: onOwner ? '写回冲突' : '来源有冲突',
+      semanticsStatus: onOwner ? '存在写回冲突' : '「$serverName」有待处理的冲突',
+      headline: onOwner ? '存在写回冲突' : '「$serverName」有待处理的冲突',
       detail: onOwner
           ? '写回本机目录时检测到外部修改，本机改动已受保护，同步已暂停。请在本机处理冲突后恢复同步。'
           : '「$serverName」上的共享目录有待处理的写回冲突，拉取与推送已暂停。请前往「$serverName」处理冲突。',
@@ -2819,9 +2851,7 @@ PoolSessionSync resolvePoolSessionSync(
       mobileLabel: '已撤销',
       semanticsStatus: '已撤销',
       headline: '访问已撤销',
-      detail: localOwner
-          ? '已撤销该远程内核对此项目的授权。远程副本文件保留，但不再写回本机。'
-          : '「$serverName」已撤销此文件夹的共享。本地副本文件已保留，可继续在本地对话，但不再同步回 A 端。',
+      detail: localOwner ? '已撤销该远程内核对此项目的授权。远程副本文件保留，但不再写回本机。' : '「$serverName」已撤销此文件夹的共享。本地副本文件已保留，可继续在本地对话，但不再与来源同步。',
       serverName: serverName,
       latestPush: latestPush,
     );
@@ -2833,7 +2863,7 @@ PoolSessionSync resolvePoolSessionSync(
       mobileLabel: '同步中',
       semanticsStatus: '同步中',
       headline: '正在同步',
-      detail: localOwner ? '正在与远程内核同步并校验写回本机目录…' : '正在与「$serverName」同步（正在拉取或写回 A 端目录）…',
+      detail: localOwner ? '正在与远程内核同步并校验写回本机目录…' : '正在与「$serverName」同步…',
       serverName: serverName,
       latestPush: latestPush,
       canRecheckPush: hasPendingPush,
@@ -2933,7 +2963,8 @@ PoolSessionSync resolvePoolSessionSync(
   if (latestPush?.state == 'not_received') {
     final raw = latestPush!.message?.trim() ?? '';
     final targetLabel = localOwner ? '本机' : '「$serverName」';
-    final detail = raw.isEmpty ? '$targetLabel未收下这次推送。A 端目录与提交未改动。' : (raw.contains('未改动') ? raw : '$raw。A 端目录与提交未改动。');
+    final untouched = '${localOwner ? '本机' : '来源'}目录与提交未改动。';
+    final detail = raw.isEmpty ? '$targetLabel未收下这次推送。$untouched' : (raw.contains('未改动') ? raw : '$raw。$untouched');
     return PoolSessionSync(
       kind: PoolSessionSyncKind.rejected,
       desktopLabel: '共享 · 未收下',
@@ -3341,11 +3372,11 @@ class PoolApi {
     return PoolTransaction.fromJson(json);
   }
 
-  Future<PoolConflictDiff> conflictDiff(String id, String tx, String path) async {
+  Future<PoolFileDiff> conflictDiff(String id, String tx, String path) async {
     final json = await api.get<Map<String, dynamic>>(
       '/pool/shares/${Uri.encodeComponent(id)}/transactions/${Uri.encodeComponent(tx)}/diff?path=${Uri.encodeQueryComponent(path)}',
     );
-    return PoolConflictDiff.fromJson(json);
+    return PoolFileDiff.fromJson(json);
   }
 
   /// [theirs]：[action] 是 `keep_a` 時，逐檔改為採用對方版本的衝突檔案。
@@ -3511,11 +3542,8 @@ class PoolApi {
   /// 推送前列出要提交的檔：[serverId] 不為空時經主導端轉給執行內核。[session] 是發問的會話，不算進其他會話。
   /// 執行內核（或轉發的主導端）是舊版、沒有這個介面時（沒有代碼或 `unsupported` 的 404）回傳 null，照舊直接推送。
   Future<PoolPushPreview?> remoteReplicaPushPreview(String replicaId, {String? serverId, String? session}) async {
-    final path = serverId == null || serverId.isEmpty
-        ? '/pool/replicas/${Uri.encodeComponent(replicaId)}/push-preview'
-        : '/pool/remote/${Uri.encodeComponent(serverId)}/replicas/${Uri.encodeComponent(replicaId)}/push-preview';
     try {
-      final json = await api.post<Map<String, dynamic>>(path, {
+      final json = await api.post<Map<String, dynamic>>(_pushPreviewPath(replicaId, serverId), {
         if (session != null && session.isNotEmpty) 'session': session,
       });
       return PoolPushPreview.fromJson(json);
@@ -3524,6 +3552,16 @@ class PoolApi {
       rethrow;
     }
   }
+
+  /// 推送前查看 [path] 這個檔案的差異（同一個接口帶 `path`）；只在 [PoolPushPreview.diffs] 為 true 時提供。
+  Future<PoolFileDiff> remoteReplicaPushDiff(String replicaId, String path, {String? serverId}) async =>
+      PoolFileDiff.fromJson(
+        await api.post<Map<String, dynamic>>(_pushPreviewPath(replicaId, serverId), {'path': path}),
+      );
+
+  String _pushPreviewPath(String replicaId, String? serverId) => serverId == null || serverId.isEmpty
+      ? '/pool/replicas/${Uri.encodeComponent(replicaId)}/push-preview'
+      : '/pool/remote/${Uri.encodeComponent(serverId)}/replicas/${Uri.encodeComponent(replicaId)}/push-preview';
 
   // ---- B 端（使用方）接口 ----
 

@@ -14,6 +14,7 @@ import 'package:tap_code/api/api.dart';
 import 'package:tap_code/logic/pool.dart' show PoolReplica;
 import 'package:tap_code/logic/settings_nav.dart' show SectionId;
 import 'package:tap_code/pages/settings/parts.dart' show ArmedDangerButton;
+import 'package:tap_code/pages/settings/pool_detail.dart' show PoolConflictPage, PoolShareDetailPage;
 import 'package:tap_code/pages/settings/pool_invite.dart' show poolInvitePoll, poolInvitePollTimes;
 import 'package:tap_code/pages/settings/pool_replica_detail.dart' show PoolReplicaDetailPage;
 import 'package:tap_code/pages/settings/settings.dart';
@@ -158,6 +159,7 @@ Future<({_PoolWorkspace workspace, FakeApi api, SettingsController controller})>
   bool desktop = true,
   SectionId? section = SectionId.sharedFolders,
   void Function(PoolReplica replica)? onNewReplicaSession,
+  ({String id, String name, bool conflict})? poolShare,
   Object? Function(String method, String path, Object? body)? handler,
   String address = 'http://fake',
 }) async {
@@ -206,6 +208,7 @@ Future<({_PoolWorkspace workspace, FakeApi api, SettingsController controller})>
             servers: servers,
             section: section,
             onNewReplicaSession: onNewReplicaSession,
+            poolShare: poolShare,
             onReady: (c) => captured = c,
           ),
         ),
@@ -838,6 +841,54 @@ void main() {
     expect(find.text('确认处理并恢复同步'), findsNothing);
   });
 
+  for (final (conflict, desktop) in [(true, false), (true, true), (false, false)]) {
+    final where = desktop ? '電腦' : '手機';
+    testWidgets(conflict ? '點停止寫回的通知（$where）：直接到處理頁，返回後留在共享詳情' : '會話浮層的「共享详情」：停在詳情，不自動打開處理頁', (tester) async {
+      await _openPool(
+        tester,
+        desktop: desktop,
+        poolShare: (id: 's1', name: '', conflict: conflict),
+        handler: (method, path, body) => switch ((method, path)) {
+          ('GET', '/pool/shares') => {
+            'shares': [
+              _shareJson(id: 's1', name: 'tap-code-docs', path: '/srv/docs', state: 'blocked', blockedTx: 'tx-c1'),
+            ],
+            'writable': true,
+          },
+          ('GET', '/pool/shares/s1') => {
+            ..._shareJson(id: 's1', name: 'tap-code-docs', path: '/srv/docs', state: 'blocked', blockedTx: 'tx-c1'),
+            'transactions': <Object>[],
+            'writable': true,
+          },
+          ('GET', '/pool/peers') => {
+            'peers': [_peerJson()],
+          },
+          ('GET', '/pool/shares/s1/transactions/tx-c1') => _txJson(
+            id: 'tx-c1',
+            shareId: 's1',
+            state: 'recovery_required',
+            seen: 'seen-v1',
+            artifacts: true,
+          ),
+          _ => null,
+        },
+      );
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      if (!desktop) expect(find.byType(PoolShareDetailPage, skipOffstage: false), findsOneWidget);
+      expect(find.byType(PoolConflictPage), conflict ? findsOneWidget : findsNothing);
+      if (!conflict) return;
+      // 返回：留在詳情，不會再彈一次。
+      closeLevel(tester.element(find.byType(PoolConflictPage)));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      expect(find.byType(PoolConflictPage, skipOffstage: false), findsNothing);
+      expect(find.byType(PoolShareDetailPage), findsOneWidget);
+    });
+  }
+
   Map<String, Object?> replicaJson({
     required String id,
     required String serverId,
@@ -1021,7 +1072,7 @@ void main() {
     expect(find.text('已取得'), findsOneWidget);
     expect(find.text('已写回'), findsOneWidget);
     expect(find.text('有新版本'), findsOneWidget);
-    expect(find.text('A 端有待处理的冲突'), findsOneWidget);
+    expect(find.text('「dev-linux」有待处理的冲突'), findsOneWidget);
     expect(find.text('连接已断开'), findsAtLeastNWidgets(2));
     expect(find.text('已撤销访问'), findsOneWidget);
     expect(find.text('新建会话'), findsNothing);
@@ -1049,6 +1100,70 @@ void main() {
     opened.workspace.poolSpace.emit({'type': 'pool', 'replicaId': 'r-ready', 'state': 'ready'});
     await tester.pump(const Duration(milliseconds: 150));
     expect(replicasCalls, greaterThan(beforeCalls));
+  });
+
+  testWidgets('B1 同一台來源登記兩次（自己添加的伺服器與它連回來的通道）：合成一組，已有副本的共享不再列「添加」', (tester) async {
+    final added = <Object?>[];
+    var ownFails = false;
+    final opened = await _openPool(
+      tester,
+      handler: (method, path, body) => switch ((method, path)) {
+        ('GET', '/pool/shares') => {'shares': <Object>[], 'writable': true},
+        ('GET', '/pool/peers') => {'peers': <Object>[]},
+        ('GET', '/pool/replicas') => {
+          'replicas': [
+            replicaJson(
+              id: 'r-1',
+              serverId: 'backend-a',
+              folderId: 'f-1',
+              name: 'api-core',
+              serverName: 'laptop',
+              clonedAt: testNow - 300000,
+            ),
+          ],
+          'servers': [
+            {'id': 'backend-a', 'name': 'laptop', 'backendId': 'backend-a', 'connected': true, 'paired': true},
+            {'id': 'srv-a', 'name': '我的笔记本', 'backendId': 'backend-a', 'connected': true, 'paired': true},
+          ],
+          'writable': true,
+        },
+        ('GET', '/pool/servers/srv-a/available') when ownFails => throw const ApiError('连接超时', 504, {
+          'code': 'server_unreachable',
+        }),
+        ('GET', '/pool/servers/backend-a/available' || '/pool/servers/srv-a/available') => {
+          'shares': [
+            {'id': 'f-1', 'name': 'api-core', 'state': 'active', 'epoch': 1},
+            {'id': 'f-2', 'name': 'sdk-lib', 'state': 'active', 'epoch': 1},
+          ],
+        },
+        ('POST', '/pool/replicas') => () {
+          added.add(body);
+          return replicaJson(id: 'r-2', serverId: 'srv-a', folderId: 'f-2', name: 'sdk-lib', state: 'not_cloned');
+        }(),
+        _ => null,
+      },
+    );
+    // 一組，名稱用自己添加時取的；同一份共享只列一次。
+    expect(find.text('来自 我的笔记本'), findsOneWidget);
+    expect(find.text('来自 laptop'), findsNothing);
+    expect(find.text('来自其他执行内核（2）'), findsOneWidget);
+    expect(find.text('api-core'), findsOneWidget);
+    expect(find.text('已取得'), findsOneWidget);
+    expect(find.text('sdk-lib'), findsOneWidget);
+    expect(find.text('添加'), findsOneWidget);
+    // 本機還沒有共享：副本排在前面；進詳情只有整列一個入口。
+    expect(tester.getTopLeft(find.text('来自其他执行内核（2）')).dy, lessThan(tester.getTopLeft(find.text('尚未共享任何文件夹')).dy));
+    expect(find.text('同步状态'), findsNothing);
+    await _tapScroll(tester, find.text('添加'));
+    expect(added, hasLength(1));
+
+    // 其中一筆連不上：另一筆查得到，不算離線，也不顯示查詢失敗。
+    ownFails = true;
+    opened.workspace.poolSpace.emit({'type': 'pool', 'replicaId': 'r-1'});
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('已连接'), findsOneWidget);
+    expect(find.textContaining('无法查询远端共享列表'), findsNothing);
   });
 
   testWidgets('B2 副本详情：恢复关联确认（confirm:true）、检查拉取与错误透传、重新查询写回结果（recheck=1）与推送记录', (tester) async {
@@ -1175,8 +1290,9 @@ void main() {
     );
 
     // 進入 B2 詳情頁
-    await _tapScroll(tester, find.text('同步状态'));
+    await _tapScroll(tester, find.text('api-core').first);
     expect(find.text('来源执行内核已重新连接'), findsOneWidget);
+    await _tapScroll(tester, find.text('详细信息'));
     expect(
       find.descendant(of: find.byType(PoolReplicaDetailPage), matching: find.text('/data/pool/replicas/r-1')),
       findsOneWidget,
@@ -1196,11 +1312,13 @@ void main() {
     await _tapScroll(tester, find.text('重新查询写回结果'));
     expect(recheckCalled, isTrue);
     expect(find.text('已写回'), findsAtLeastNWidgets(1));
+    // 查到結果之後就沒有待確認的推送，不再給這個按鈕。
+    expect(find.text('重新查询写回结果'), findsNothing);
 
-    // 點擊「检查并拉取最新改动」→ 先成功，再驗證錯誤透傳不覆蓋
-    await _tapScroll(tester, find.text('检查并拉取最新改动'));
+    // 點擊「检查更新」→ 先成功，再驗證錯誤透傳不覆蓋
+    await _tapScroll(tester, find.text('检查更新'));
     expect(fetchBodies.length, 2);
-    await _tapScroll(tester, find.text('检查并拉取最新改动'));
+    await _tapScroll(tester, find.text('检查更新'));
     expect(find.text('本地工作区存在未提交改动，请先处理后再拉取'), findsOneWidget);
   });
 
@@ -1252,11 +1370,11 @@ void main() {
     expect(find.text('unadded-dir'), findsOneWidget);
     expect(find.text('添加'), findsNothing);
     expect(find.text('取得本地副本'), findsNothing);
-    // 進入 B2 隱藏「确认恢复关联」「检查并拉取最新改动」「移除条目（保留本地文件）」
-    await _tapScroll(tester, find.text('同步状态'));
+    // 進入 B2 隱藏「确认恢复关联」「检查更新」「移除条目（保留本地文件）」
+    await _tapScroll(tester, find.text('api-core').first);
     expect(find.text('取得本地副本、检查拉取、恢复关联与移除条目请直接连接该执行内核，当前为只读查看。'), findsOneWidget);
     expect(find.text('确认恢复关联'), findsNothing);
-    expect(find.text('检查并拉取最新改动'), findsNothing);
+    expect(find.text('检查更新'), findsNothing);
     expect(find.text('移除条目（保留本地文件）'), findsNothing);
   });
 
