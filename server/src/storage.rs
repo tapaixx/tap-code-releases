@@ -1121,17 +1121,24 @@ impl Store {
             [now()],
         )?;
         backfill_team_member_colors(&conn)?;
-        conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_team_reply_key ON team_events(team_id, session_id, json_extract(payload_json,'$.key')) WHERE kind='reply';
-            CREATE INDEX IF NOT EXISTS idx_team_task_progress ON team_events(team_id, seq) WHERE kind='task_progress' AND task_id IS NOT NULL;")?;
-        // 含 json_extract 的部分索引加上 json_valid 保護：舊庫若已建過無保護版本則重建，避免非 JSON 事件阻斷啟動。
-        for (index_name, create_sql) in [
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_team_reply_key ON team_events(team_id, session_id, json_extract(payload_json,'$.key')) WHERE kind='reply'",
+            [],
+        )?;
+        // 部分索引定義若與目前不一致（如舊版缺 json_valid 保護，或未將 kind／提醒標記放入等值前綴而遭
+        // idx_team_events_team_kind_at 搶走查詢計畫），自動重建為最新定義；一致時保留原索引不重建。
+        for (index_name, expected_sql) in [
+            (
+                "idx_team_task_progress",
+                "CREATE INDEX idx_team_task_progress ON team_events(team_id, kind, seq) WHERE kind='task_progress' AND task_id IS NOT NULL",
+            ),
             (
                 "idx_team_conclusion_key",
-                "CREATE UNIQUE INDEX IF NOT EXISTS idx_team_conclusion_key ON team_events(team_id, session_id, json_extract(payload_json,'$.replyKey')) WHERE kind='member_update' AND json_valid(payload_json) AND json_extract(payload_json,'$.replyKey') IS NOT NULL",
+                "CREATE UNIQUE INDEX idx_team_conclusion_key ON team_events(team_id, session_id, json_extract(payload_json,'$.replyKey')) WHERE kind='member_update' AND json_valid(payload_json) AND json_extract(payload_json,'$.replyKey') IS NOT NULL",
             ),
             (
                 "idx_team_heartbeat_reminder",
-                "CREATE INDEX IF NOT EXISTS idx_team_heartbeat_reminder ON team_events(team_id, task_id, json_extract(payload_json,'$.attemptId')) WHERE kind='system' AND json_valid(payload_json) AND json_extract(payload_json,'$.heartbeatReminder')=1",
+                "CREATE INDEX idx_team_heartbeat_reminder ON team_events(team_id, kind, json_extract(payload_json,'$.heartbeatReminder'), task_id, json_extract(payload_json,'$.attemptId')) WHERE kind='system' AND json_valid(payload_json) AND json_extract(payload_json,'$.heartbeatReminder')=1",
             ),
         ] {
             let existing_sql: Option<String> = conn
@@ -1141,13 +1148,12 @@ impl Store {
                     |row| row.get(0),
                 )
                 .optional()?;
-            if existing_sql
-                .as_deref()
-                .is_some_and(|sql| !sql.contains("json_valid"))
-            {
-                conn.execute(&format!("DROP INDEX IF EXISTS {index_name}"), [])?;
+            if existing_sql.as_deref() != Some(expected_sql) {
+                if existing_sql.is_some() {
+                    conn.execute(&format!("DROP INDEX {index_name}"), [])?;
+                }
+                conn.execute(expected_sql, [])?;
             }
-            conn.execute(create_sql, [])?;
         }
         let task_cols = conn
             .prepare("PRAGMA table_info(team_tasks)")?
@@ -4497,57 +4503,140 @@ mod tests {
         {
             let store = Store::open(directory.path()).unwrap();
             let conn = store.0.lock().unwrap();
-            // 模擬舊版資料庫：移除新加的兩個部分索引。
+            // 模擬舊版資料庫：換成未含 kind 等值欄的舊版部分索引定義。
             conn.execute_batch(
                 "DROP INDEX IF EXISTS idx_team_task_progress;
-                 DROP INDEX IF EXISTS idx_team_heartbeat_reminder;",
+                 DROP INDEX IF EXISTS idx_team_heartbeat_reminder;
+                 CREATE INDEX idx_team_task_progress ON team_events(team_id, seq)
+                     WHERE kind='task_progress' AND task_id IS NOT NULL;
+                 CREATE INDEX idx_team_heartbeat_reminder
+                     ON team_events(team_id, task_id, json_extract(payload_json,'$.attemptId'))
+                     WHERE kind='system' AND json_valid(payload_json)
+                       AND json_extract(payload_json,'$.heartbeatReminder')=1;",
             )
             .unwrap();
         }
-        // 重開資料庫應自動補建索引。
-        let store = Store::open(directory.path()).unwrap();
-        let conn = store.0.lock().unwrap();
-        let explain = |sql: &str| -> String {
-            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-            stmt.query_map(["team-1"], |row| row.get::<_, String>(3))
+
+        let read_index_meta = |conn: &Connection| -> (i64, Vec<(String, i64, String)>) {
+            let schema_ver: i64 = conn
+                .query_row("PRAGMA schema_version", [], |r| r.get(0))
+                .unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name, rootpage, sql FROM sqlite_master
+                     WHERE type = 'index'
+                       AND name IN ('idx_team_task_progress', 'idx_team_conclusion_key', 'idx_team_heartbeat_reminder')
+                     ORDER BY name ASC",
+                )
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .unwrap()
-                .map(|r| r.unwrap())
-                .collect::<Vec<_>>()
-                .join(" | ")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            (schema_ver, rows)
         };
-        let progress_plan = explain(
-            "SELECT task_id, session_id, payload_json, created_at
-             FROM team_events
-             WHERE team_id = ?1 AND kind = 'task_progress' AND task_id IS NOT NULL
-             ORDER BY seq ASC",
-        );
-        assert!(
-            progress_plan.contains("idx_team_task_progress"),
-            "最新进度查询应走部分索引：{progress_plan}"
-        );
-        let reminder_plan = explain(
-            "SELECT task_id, json_extract(payload_json, '$.attemptId'), created_at
-             FROM team_events
-             WHERE team_id = ?1 AND kind = 'system'
-               AND json_valid(payload_json)
-               AND json_extract(payload_json, '$.heartbeatReminder') = 1",
-        );
-        assert!(
-            reminder_plan.contains("idx_team_heartbeat_reminder"),
-            "心跳提醒去重查询应走部分索引：{reminder_plan}"
-        );
-        let conclusion_plan = explain(
-            "SELECT 1 FROM team_events
-             WHERE team_id = ?1 AND session_id = 's1'
-               AND kind = 'member_update'
-               AND json_valid(payload_json)
-               AND json_extract(payload_json, '$.replyKey') IS NOT NULL
-               AND json_extract(payload_json, '$.replyKey') = 'k1'",
-        );
-        assert!(
-            conclusion_plan.contains("idx_team_conclusion_key"),
-            "结论去重查询应走部分索引：{conclusion_plan}"
-        );
+
+        // 重開資料庫應自動將舊定義重建為新索引。
+        let meta_after_upgrade = {
+            let store = Store::open(directory.path()).unwrap();
+            let conn = store.0.lock().unwrap();
+            let explain = |sql: &str, params_slice: &[&dyn rusqlite::ToSql]| -> String {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                stmt.query_map(params_slice, |row| row.get::<_, String>(3))
+                    .unwrap()
+                    .map(|r| r.unwrap())
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            };
+
+            let progress_plan = explain(crate::teams::heartbeat::SQL_LATEST_PROGRESS, &[&"team-1"]);
+            assert!(
+                progress_plan.contains("idx_team_task_progress"),
+                "最新进度查询应走部分索引：{progress_plan}"
+            );
+            let max_progress_plan = explain(
+                crate::teams::heartbeat::SQL_MAX_PROGRESS_SEQ,
+                &[&"team-1", &"tk-1"],
+            );
+            assert!(
+                max_progress_plan.contains("idx_team_task_progress"),
+                "最新进度序号查询应走部分索引：{max_progress_plan}"
+            );
+            let reminder_plan =
+                explain(crate::teams::heartbeat::SQL_REMINDED_ATTEMPTS, &[&"team-1"]);
+            assert!(
+                reminder_plan.contains("idx_team_heartbeat_reminder"),
+                "心跳提醒去重查询应走部分索引：{reminder_plan}"
+            );
+            let conclusion_plan = explain(
+                "SELECT 1 FROM team_events
+                 WHERE team_id = ?1 AND session_id = ?2
+                   AND kind = 'member_update'
+                   AND json_valid(payload_json)
+                   AND json_extract(payload_json, '$.replyKey') IS NOT NULL
+                   AND json_extract(payload_json, '$.replyKey') = ?3",
+                &[&"team-1", &"s1", &"k1"],
+            );
+            assert!(
+                conclusion_plan.contains("idx_team_conclusion_key"),
+                "结论去重查询应走部分索引：{conclusion_plan}"
+            );
+
+            // 時間線的範圍查詢與審批查詢仍須走新加的時間索引。
+            let timeline_links_plan = explain(
+                "SELECT seq, kind, session_id, task_id, created_at, payload_json
+                 FROM team_events
+                 WHERE team_id = ?1
+                   AND kind IN ('dispatch', 'task_done', 'task_progress', 'task_blocked', 'member_update', 'user_msg')
+                   AND created_at >= ?2 AND created_at <= ?3",
+                &[&"team-1", &1000i64, &2000i64],
+            );
+            assert!(
+                timeline_links_plan.contains("idx_team_events_team_kind_at"),
+                "时间线事件范围查询应走 idx_team_events_team_kind_at：{timeline_links_plan}"
+            );
+            let timeline_approvals_plan = explain(
+                "SELECT seq, session_id, created_at FROM team_events
+                 WHERE team_id = ?1 AND kind = 'approval' AND created_at <= ?2",
+                &[&"team-1", &2000i64],
+            );
+            assert!(
+                timeline_approvals_plan.contains("idx_team_events_team_kind_at"),
+                "时间线审批查询应走 idx_team_events_team_kind_at：{timeline_approvals_plan}"
+            );
+            let timeline_earliest_plan = explain(
+                "SELECT MIN(created_at) FROM team_events WHERE team_id = ?1",
+                &[&"team-1"],
+            );
+            assert!(
+                timeline_earliest_plan.contains("idx_team_events_team_at"),
+                "时间线最早事件查询应走 idx_team_events_team_at：{timeline_earliest_plan}"
+            );
+
+            read_index_meta(&conn)
+        };
+
+        // 再次開啟已升級的資料庫：schema_version 與索引 rootpage／sql 皆不變，確認不會重複重建。
+        {
+            let store_reopened = Store::open(directory.path()).unwrap();
+            let conn_reopened = store_reopened.0.lock().unwrap();
+            assert_eq!(read_index_meta(&conn_reopened), meta_after_upgrade);
+            // 模擬完全尚未建立部分索引的更早期資料庫：刪除後重開仍會補建相同定義。
+            conn_reopened
+                .execute_batch(
+                    "DROP INDEX idx_team_task_progress;
+                     DROP INDEX idx_team_heartbeat_reminder;",
+                )
+                .unwrap();
+        }
+        let store_rebuilt = Store::open(directory.path()).unwrap();
+        let conn_rebuilt = store_rebuilt.0.lock().unwrap();
+        let (_, expected_rows) = &meta_after_upgrade;
+        let (_, rebuilt_rows) = read_index_meta(&conn_rebuilt);
+        for (a, b) in rebuilt_rows.iter().zip(expected_rows.iter()) {
+            assert_eq!((&a.0, &a.2), (&b.0, &b.2));
+        }
     }
 
     #[test]
