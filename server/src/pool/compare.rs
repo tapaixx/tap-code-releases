@@ -10,8 +10,7 @@ use super::{
     PoolError,
 };
 use crate::AppState;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::Read,
@@ -19,9 +18,61 @@ use std::{
 };
 
 /// 單邊超過這個大小就不比對內容。
-const FILE_LIMIT: u64 = 1024 * 1024;
+pub(super) const FILE_LIMIT: u64 = 1024 * 1024;
 /// 對照的文字超過這個大小就截斷。
 const DIFF_LIMIT: usize = 64 * 1024;
+
+/// 一個檔案的差異：`kind` 是 `text`、`binary`、`too_large` 或 `same`。
+#[derive(Debug, Serialize)]
+pub(super) struct FileDiff {
+    pub path: String,
+    pub kind: &'static str,
+    pub diff: String,
+    pub truncated: bool,
+}
+impl FileDiff {
+    pub(super) fn note(path: &str, kind: &'static str) -> Self {
+        Self {
+            path: path.into(),
+            kind,
+            diff: String::new(),
+            truncated: false,
+        }
+    }
+
+    /// git 比對工作目錄的輸出：沒有內容差異（空檔案、只有權限變化）時是 `same`。
+    pub(super) fn from_git(path: &str, raw: &[u8]) -> Self {
+        let mut lines = raw.split(|byte| *byte == b'\n');
+        match lines.find(|line| line.starts_with(b"@@") || line.starts_with(b"Binary files ")) {
+            None => Self::note(path, "same"),
+            Some(line) if line.starts_with(b"Binary") => Self::note(path, "binary"),
+            Some(_) => {
+                let (diff, truncated) = clipped(raw);
+                Self {
+                    path: path.into(),
+                    kind: "text",
+                    diff,
+                    truncated,
+                }
+            }
+        }
+    }
+}
+
+/// 截在 [`DIFF_LIMIT`] 之內的行尾，不留半行。
+fn clipped(raw: &[u8]) -> (String, bool) {
+    let mut end = raw.len().min(DIFF_LIMIT);
+    if end < raw.len() {
+        end = raw[..end]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(end, |at| at + 1);
+    }
+    (
+        String::from_utf8_lossy(&raw[..end]).into_owned(),
+        end < raw.len(),
+    )
+}
 
 #[derive(Deserialize)]
 pub(super) struct Query {
@@ -55,7 +106,7 @@ pub(super) fn diff(
     id: &str,
     tx: &str,
     query: &Query,
-) -> Result<Value, PoolError> {
+) -> Result<FileDiff, PoolError> {
     let share = shares::load_share(&state.store, id)?.ok_or_else(PoolError::not_shared)?;
     let paths = SharePaths::for_share(&shares::data_dir(&state.store)?, id);
     let artifacts = Artifacts::new(&paths, tx);
@@ -88,12 +139,11 @@ pub(super) fn diff(
             Content::Bytes(bytes)
         }
     };
-    let reply = |kind: &str, diff: &str, truncated: bool| json!({"path":item.path,"kind":kind,"diff":diff,"truncated":truncated});
     if matches!(local, Content::TooLarge) || matches!(remote, Content::TooLarge) {
-        return Ok(reply("too_large", "", false));
+        return Ok(FileDiff::note(&item.path, "too_large"));
     }
     if local.bytes() == remote.bytes() {
-        return Ok(reply("same", "", false));
+        return Ok(FileDiff::note(&item.path, "same"));
     }
     let binary = |content: &Content| {
         content
@@ -101,10 +151,15 @@ pub(super) fn diff(
             .is_some_and(|bytes| bytes[..bytes.len().min(8000)].contains(&0))
     };
     if binary(&local) || binary(&remote) {
-        return Ok(reply("binary", "", false));
+        return Ok(FileDiff::note(&item.path, "binary"));
     }
-    let (text, truncated) = unified(&paths, &artifacts, &local, &remote)?;
-    Ok(reply("text", &text, truncated))
+    let (diff, truncated) = unified(&paths, &artifacts, &local, &remote)?;
+    Ok(FileDiff {
+        path: item.path.clone(),
+        kind: "text",
+        diff,
+        truncated,
+    })
 }
 
 fn local(root: &Root<'_>, path: &str) -> Result<Content, PoolError> {
@@ -166,17 +221,5 @@ fn unified(
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    let raw = output.stdout;
-    let mut end = raw.len().min(DIFF_LIMIT);
-    if end < raw.len() {
-        // 截在行尾，不留半行。
-        end = raw[..end]
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(end, |at| at + 1);
-    }
-    Ok((
-        String::from_utf8_lossy(&raw[..end]).into_owned(),
-        end < raw.len(),
-    ))
+    Ok(clipped(&output.stdout))
 }

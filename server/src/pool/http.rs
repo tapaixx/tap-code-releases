@@ -676,9 +676,8 @@ async fn diff_item(
     }
     let Query(query) =
         query.map_err(|_| PoolError::bad("invalid_request", "请指定要对照的文件"))?;
-    Ok(Json(
-        run_blocking(move || super::compare::diff(&state, &id, &tx, &query)).await?,
-    ))
+    let diff = run_blocking(move || super::compare::diff(&state, &id, &tx, &query)).await?;
+    Ok(Json(json!(diff)))
 }
 
 #[cfg(any(unix, windows))]
@@ -856,7 +855,7 @@ async fn list_replicas(
     .await
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
-    let mut sources=super::replicas::sources(&state.store)?.into_values().map(|s|json!({"id":s.id,"name":s.name,"connected":!s.disconnected,"paired":s.device.is_some()})).collect::<Vec<_>>();
+    let mut sources=super::replicas::sources(&state.store)?.into_values().map(|s|json!({"id":s.id,"name":s.name,"backendId":s.backend_id,"connected":!s.disconnected,"paired":s.device.is_some()})).collect::<Vec<_>>();
     for (owner_id, name, connected) in super::reverse::list_owners(&state) {
         if !sources
             .iter()
@@ -865,6 +864,8 @@ async fn list_replicas(
             sources.push(json!({
                 "id": owner_id,
                 "name": name,
+                // 反向通道的來源以執行內核識別登記；同一台另有伺服器項目時，用戶端照它合併成一組。
+                "backendId": owner_id,
                 "connected": connected,
                 "paired": true,
             }));
@@ -1142,6 +1143,9 @@ struct PushPreviewQuery {
     /// 發問的會話：不算進同一副本裡其他執行中的會話。
     #[serde(default)]
     session: Option<String>,
+    /// 只查看這個檔案的差異；經主導端代理時原樣轉給執行端，不必另開接口。
+    #[serde(default)]
+    path: Option<String>,
 }
 
 /// 推送前列出要提交的檔案、已有的本地提交與同一副本裡其他執行中的會話，不改任何東西。
@@ -1159,6 +1163,10 @@ async fn push_preview_replica(
         .map_err(|_| PoolError::bad("invalid_request", "推送请求格式有误"))?
         .map(|Json(body)| body)
         .unwrap_or_default();
+    if let Some(path) = body.path.as_deref() {
+        let diff = super::replicas::push_diff(&state, &id, path).await?;
+        return Ok(Json(json!(diff)));
+    }
     let preview = super::replicas::push_preview(&state, &id, body.session.as_deref()).await?;
     Ok(Json(json!(preview)))
 }

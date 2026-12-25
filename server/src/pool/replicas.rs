@@ -532,6 +532,16 @@ pub(super) async fn add(state: &Arc<AppState>, input: Add) -> Result<Replica, Po
     let server = all_servers
         .remove(&input.server_id)
         .ok_or_else(PoolError::not_shared)?;
+    // 同一台來源可能另有登記（經反向通道取得，或換了位址重新添加）：那一份還連得上就沿用，不再取得第二份。
+    if let Some(owner) = server.backend_id.as_deref() {
+        if let Some(row) = by_owner_and_folder(&state.store, owner, &input.folder_id)? {
+            if all_servers.contains_key(&row.server_id)
+                || super::reverse::owner_session(state, owner).is_some()
+            {
+                return Ok(row);
+            }
+        }
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let path = canonical_plain(&shares::data_dir(&state.store)?)?
         .join("pool")
@@ -3749,6 +3759,8 @@ pub(crate) struct PushPreview {
     pub other_sessions: u64,
     /// 推送時帶回來（`expect`）：改動變了就不推送，請使用者重新確認。
     pub fingerprint: String,
+    /// 可以帶 `path` 逐個檔案查看差異（[`push_diff`]）；舊版沒有這一欄。
+    pub diffs: bool,
 }
 
 /// 列出一鍵推送會提交的檔案，不改任何東西、不連來源。[session] 是發問的會話，不算進 `otherSessions`。
@@ -3790,7 +3802,71 @@ pub(super) async fn push_preview(
             session,
         ),
         fingerprint: changes.fingerprint,
+        diffs: true,
     })
+}
+
+/// 推送前查看一個檔案的差異（`push-preview` 帶 `path`）：目前的提交（−）對上工作目錄（＋），不改任何東西。只給改動清單裡
+/// 的檔案；已不在清單裡時回 `changed`。
+pub(super) async fn push_diff(
+    state: &Arc<AppState>,
+    id: &str,
+    path: &str,
+) -> Result<super::compare::FileDiff, PoolError> {
+    use super::compare::{FileDiff, FILE_LIMIT};
+    let row = get(&state.store, id)?;
+    let (data, dest) = usable(&state.store, &offline_usable(&row), false)?;
+    let changes = changes(&data, &dest).await.ok_or_else(unreadable)?;
+    let file = changes
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .ok_or_else(|| PoolError::conflict("changed", "此文件的改动已有变化，请重新确认"))?;
+    let on_disk = fs::symlink_metadata(dest.join(path)).ok();
+    let committed = read_git(
+        &data,
+        &dest,
+        &["cat-file", "-s", &format!("HEAD:{}", file.path)],
+    )
+    .await
+    .and_then(|size| size.parse::<u64>().ok());
+    if on_disk.as_ref().map_or(0, |meta| meta.len()) > FILE_LIMIT
+        || committed.unwrap_or(0) > FILE_LIMIT
+    {
+        return Ok(FileDiff::note(path, "too_large"));
+    }
+    const PLAIN: [&str; 5] = [
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+    ];
+    let mut cmd = tool(&data, &dest);
+    if file.change == "added" && !tracked(&data, &dest, path).await {
+        cmd.args(PLAIN)
+            .args(["--no-index", "--", "/dev/null", path]);
+    } else {
+        cmd.args(PLAIN)
+            .args(["HEAD", "--", &format!(":(top,literal){path}")]);
+    }
+    let result = output(cmd, Duration::from_secs(5)).await?;
+    // --no-index 有差異時結束碼是 1。
+    if !matches!(result.status.code(), Some(0 | 1)) {
+        return Err(unreadable());
+    }
+    Ok(FileDiff::from_git(path, &result.stdout))
+}
+
+/// 檔案已在索引裡（`git add` 過或原本就有）。
+async fn tracked(data: &Path, dir: &Path, path: &str) -> bool {
+    read_raw(
+        data,
+        dir,
+        &["ls-files", "-z", "--", &format!(":(top,literal){path}")],
+    )
+    .await
+    .is_some_and(|found| !found.is_empty())
 }
 
 /// 一鍵推送（`POST /pool/replicas/{id}/push`）：有未提交的改動時先 `git add -A` 再提交，接著推送到

@@ -379,6 +379,62 @@ async fn adding_server_grants_no_project_access_until_authorized() {
     lab.assert_one_way_isolation().await;
 }
 
+/// 兩台互相連線時，來源在 B1 有兩筆登記（反向通道與 B1 自己添加的伺服器）：兩筆帶同一個執行內核識別，從伺服器那一筆
+/// 添加已有的共享資料夾時沿用原本的副本。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adding_a_mutual_source_reuses_the_replica_from_the_reverse_channel() {
+    let lab = OutboundLab::new(false, None).await;
+    let (code, share) = lab
+        .a_call(
+            Method::POST,
+            "/pool/shares/authorize",
+            Some(json!({"path": lab.project_dir, "grant": [&lab.b1_server_id]})),
+        )
+        .await;
+    assert_eq!(code, 200, "{share}");
+    let (code, run) = lab
+        .a_call(
+            Method::POST,
+            "/pool/execute",
+            Some(json!({
+                "idempotencyKey": "mutual-reuse",
+                "projectId": lab.project_id,
+                "serverId": lab.b1_server_id,
+                "agent": "shell",
+                "args": ["-c", "true"],
+            })),
+        )
+        .await;
+    assert_eq!(code, 201, "{run}");
+
+    let (code, server) = lab
+        .b1_call(
+            Method::POST,
+            "/servers",
+            Some(json!({"url": lab.a.url(), "token": lab.a.token})),
+        )
+        .await;
+    assert!(code < 300, "{code} {server}");
+    let added = lab
+        .b1_call(
+            Method::POST,
+            "/pool/replicas",
+            Some(json!({"serverId": server["id"], "folderId": share["id"]})),
+        )
+        .await;
+    assert_eq!(added.0, 201, "{}", added.1);
+    assert_eq!(added.1["id"], run["replicaId"]);
+
+    let (_, list) = lab.b1_call(Method::GET, "/pool/replicas", None).await;
+    assert_eq!(list["replicas"].as_array().unwrap().len(), 1, "{list}");
+    let sources = list["servers"].as_array().unwrap();
+    assert_eq!(sources.len(), 2, "{list}");
+    assert!(
+        sources.iter().all(|s| s["backendId"] == lab.a_backend_id),
+        "{list}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outbound_authorize_execute_pull_and_push_auto_writeback_without_inbound_port() {
     let lab = OutboundLab::new(false, None).await;
@@ -621,6 +677,25 @@ async fn outbound_authorize_execute_pull_and_push_auto_writeback_without_inbound
     assert_eq!(
         pv_val["files"],
         json!([{"path":"proxy-sync.txt","change":"modified"}])
+    );
+    // 查看單一檔案的差異同樣經 A 轉給 B1。
+    let (df_code, df_val) = lab
+        .a_call(
+            Method::POST,
+            &format!(
+                "/pool/remote/{}/replicas/{}/push-preview",
+                lab.b1_server_id, replica_id
+            ),
+            Some(json!({"path": "proxy-sync.txt"})),
+        )
+        .await;
+    assert_eq!(df_code, 200, "{df_val}");
+    assert!(
+        df_val["diff"]
+            .as_str()
+            .unwrap()
+            .contains("\n+pushed-via-a-proxy\n"),
+        "{df_val}"
     );
     let (rp_code, rp_val) = lab
         .a_call(

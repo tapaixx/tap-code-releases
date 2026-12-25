@@ -435,7 +435,7 @@ fn portable_a_conflict_is_compared_and_replaced_alone() {
     lab.resolve(&tx, Action::Retry).unwrap_err();
     let compare = |path: &str| {
         let query = super::compare::Query { path: path.into() };
-        super::compare::diff(&lab.state, &lab.id, &tx, &query).unwrap()
+        serde_json::json!(super::compare::diff(&lab.state, &lab.id, &tx, &query).unwrap())
     };
     let both = compare("nested/b.txt");
     let text = both["diff"].as_str().unwrap();
