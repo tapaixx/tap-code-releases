@@ -23,8 +23,10 @@ Color teamSeatColor(
   TeamSummary? team, {
   bool isLeader = false,
   int? colorIndex,
+  bool left = false,
 }) {
   final theme = TapTheme.of(context);
+  if (left) return theme.colors.mutedFg;
   final roster = team ?? _teamOf(context, sessionId);
   final leader = isLeader || (roster?.memberBySession(sessionId)?.isAnyLeadershipSeat ?? false);
   final index = roster?.colorIndexOf(sessionId) ?? colorIndex;
@@ -46,11 +48,16 @@ class TeamMemberAvatar extends StatelessWidget {
   final Color? surface;
 
   @override
-  Widget build(BuildContext context) =>
-      MemberAvatar(agent: member.agent, size: size, color: teamMemberColor(context, member, team), surface: surface);
+  Widget build(BuildContext context) => MemberAvatar(
+    agent: member.agent,
+    size: size,
+    isLeader: member.isAnyLeadershipSeat,
+    color: teamMemberColor(context, member, team),
+    surface: surface,
+  );
 }
 
-/// 只知道會話 ID 與 CLI 的地方（面板的統計、分支改動）用的成員頭像。
+/// 只知道會話 ID 與 CLI 的地方（面板的統計、分支改動、時間線泳道）用的成員頭像。
 class TeamSeatAvatar extends StatelessWidget {
   const TeamSeatAvatar({
     super.key,
@@ -59,6 +66,8 @@ class TeamSeatAvatar extends StatelessWidget {
     required this.team,
     required this.size,
     this.isLeader = false,
+    this.colorIndex,
+    this.left = false,
     this.surface,
   });
 
@@ -67,13 +76,20 @@ class TeamSeatAvatar extends StatelessWidget {
   final TeamSummary? team;
   final double size;
   final bool isLeader;
+  final int? colorIndex;
+  final bool left;
   final Color? surface;
 
   @override
-  Widget build(BuildContext context) => MemberAvatar(
-    agent: agent,
-    size: size,
-    color: teamSeatColor(context, sessionId, team, isLeader: isLeader),
-    surface: surface,
-  );
+  Widget build(BuildContext context) {
+    final roster = left ? null : (team ?? _teamOf(context, sessionId));
+    final leader = !left && (isLeader || (roster?.memberBySession(sessionId)?.isAnyLeadershipSeat ?? false));
+    return MemberAvatar(
+      agent: agent,
+      size: size,
+      isLeader: leader,
+      color: teamSeatColor(context, sessionId, team, isLeader: isLeader, colorIndex: colorIndex, left: left),
+      surface: surface,
+    );
+  }
 }

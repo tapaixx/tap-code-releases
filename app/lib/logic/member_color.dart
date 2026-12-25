@@ -11,7 +11,7 @@ const int memberColorCount = 8;
 const List<Color> memberPaletteLight = [
   Color(0xFF257DE0),
   Color(0xFFEE7FAC),
-  Color(0xFF6A4CE2),
+  Color(0xFFB671F9),
   Color(0xFF00A585),
   Color(0xFFE0641F),
   Color(0xFFA6409A),
@@ -23,7 +23,7 @@ const List<Color> memberPaletteLight = [
 const List<Color> memberPaletteDark = [
   Color(0xFF338CED),
   Color(0xFFE8619B),
-  Color(0xFF9887EF),
+  Color(0xFF7A45D0),
   Color(0xFF00A888),
   Color(0xFFE76624),
   Color(0xFFB659AB),

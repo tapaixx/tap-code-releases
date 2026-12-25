@@ -1,6 +1,8 @@
 // 團隊成員頭像與成員色圓點共用元件：
 // - 尺寸 >= 14：圓角方塊（底色＝成員色 16%，深色 24%，混合表面色），內放 CLI 圖示；
-// - 尺寸 < 14：不畫擠迫方塊，改顯示 6px 成員色圓點（亦提供 [MemberColorDot] 供名稱前單獨使用）。
+// - 尺寸 < 14：不畫擠迫方塊，改顯示 6px 圓點（統籌為品牌色空心圓環，成員為固定色實心圓）。
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../logic/member_color.dart';
@@ -68,8 +70,7 @@ class MemberAvatar extends StatelessWidget {
     final resolved = _resolveColor(theme);
 
     if (size < memberAvatarMinBoxSize || agent.isEmpty) {
-      final dot = MemberColorDot(color: resolved, semanticLabel: semanticLabel);
-      return dot;
+      return MemberColorDot(color: resolved, isLeader: isLeader, semanticLabel: semanticLabel);
     }
 
     final bg = memberAvatarBackground(resolved, surface: surface ?? theme.colors.surface, dark: theme.dark);
@@ -90,6 +91,7 @@ class MemberAvatar extends StatelessWidget {
 }
 
 /// 6px 成員色圓點：供空間較窄（小於 14px）或名稱前標示成員身分時使用。
+/// 統籌（[isLeader]）以品牌色空心圓環呈現（避免與不同主題的品牌色混淆），成員維持固定色實心圓。
 class MemberColorDot extends StatelessWidget {
   const MemberColorDot({
     super.key,
@@ -120,10 +122,16 @@ class MemberColorDot extends StatelessWidget {
           dark: theme.dark,
           brandColor: theme.colors.brand,
         );
+    final stroke = math.max(1.5, size * 0.25);
     final dot = Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(color: resolved, shape: BoxShape.circle),
+      decoration: isLeader
+          ? BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: resolved, width: stroke),
+            )
+          : BoxDecoration(color: resolved, shape: BoxShape.circle),
     );
     if (semanticLabel != null && semanticLabel!.isNotEmpty) {
       return Semantics(label: semanticLabel, excludeSemantics: true, child: dot);
