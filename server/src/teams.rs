@@ -35,11 +35,12 @@ use uuid::Uuid;
 pub(crate) mod attempts;
 pub mod dashboard;
 pub mod dashboard_summary;
-// 流程頁的只讀投影。
+// 流程頁與時間線的只讀投影。
 mod flow;
 mod flow_deliveries;
 mod flow_records;
 mod flow_waits;
+mod timeline;
 pub use flow_deliveries::{cli_deliver, DeliverArgs};
 pub use flow_records::{
     cli_depend_add, cli_depend_remove, cli_step_add, cli_step_set, cli_step_skip,
@@ -329,6 +330,8 @@ pub struct TeamMemberRecord {
     pub vacation_since: Option<u64>,
     #[serde(default)]
     pub vacation_until: Option<u64>,
+    #[serde(default)]
+    pub color_index: Option<u8>,
 }
 
 impl TeamMemberRecord {
@@ -390,6 +393,26 @@ pub struct TeamEvent {
     pub created_at: u64,
 }
 
+const LATEST_REPLY_MAX_CHARS: usize = 400;
+
+/// 成員最近一則助理回覆的快取預覽（保留換行與 Markdown，最多 400 字）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberLatestReply {
+    pub text: String,
+    pub at: u64,
+}
+
+impl MemberLatestReply {
+    fn from_status(entry: &MemberStatus) -> Option<Self> {
+        let (_, raw, at) = entry.latest_reply.as_ref()?;
+        Some(Self {
+            text: raw.chars().take(LATEST_REPLY_MAX_CHARS).collect(),
+            at: *at,
+        })
+    }
+}
+
 /// 成員即時檢視：結合資料庫成員設定與原生會話此刻的執行狀態。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -403,6 +426,7 @@ pub struct TeamMemberView {
     pub is_effective_leader: bool,
     pub use_worktree: bool,
     pub sort_order: i64,
+    pub color_index: Option<u8>,
     pub agent: String,
     pub args: Vec<String>,
     pub profile: Option<String>,
@@ -410,6 +434,7 @@ pub struct TeamMemberView {
     pub cli_status: Option<Status>,
     pub quota: Option<quota::MemberQuota>,
     pub activity: Option<replies::Activity>,
+    pub latest_reply: Option<MemberLatestReply>,
     pub vacation: Option<MemberVacation>,
     #[serde(flatten)]
     pub reviews: reviews::MemberReviews,
@@ -835,6 +860,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/teams/{id}", get(team_detail).patch(update_team))
         .route("/teams/{id}/dashboard", get(dashboard_summary::dashboard))
         .route("/teams/{id}/flow", get(flow::flow))
+        .route("/teams/{id}/timeline", get(timeline::timeline))
         .route(
             "/teams/{id}/waits/{wid}/resolve",
             post(flow_waits::resolve_http),
@@ -920,9 +946,23 @@ fn insert_team(store: &Store, team: &TeamRecord) -> Result<()> {
 fn insert_member(store: &Store, member: &TeamMemberRecord) -> Result<()> {
     let args_json = serde_json::to_string(&member.args).unwrap_or_else(|_| "[]".to_string());
     let conn = store.0.lock().unwrap();
+    let color_index: Option<u8> = if leadership::is_leadership_seat(&member.role) {
+        None
+    } else {
+        match member
+            .color_index
+            .filter(|&idx| (idx as usize) < crate::storage::MEMBER_COLOR_COUNT)
+        {
+            Some(idx) => Some(idx),
+            None => Some(crate::storage::next_team_member_color_index(
+                &conn,
+                &member.team_id,
+            )?),
+        }
+    };
     conn.execute(
-        "INSERT INTO team_members (team_id, session_id, display_name, role, use_worktree, sort_order, agent, args_json, profile, sleeping_at, joined_at, role_prompt, vacation_since, vacation_until)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        "INSERT INTO team_members (team_id, session_id, display_name, role, use_worktree, sort_order, agent, args_json, profile, sleeping_at, joined_at, role_prompt, vacation_since, vacation_until, color_index)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             member.team_id,
             member.session_id,
@@ -938,6 +978,7 @@ fn insert_member(store: &Store, member: &TeamMemberRecord) -> Result<()> {
             member.role_prompt,
             member.vacation_since.map(|v| v as i64),
             member.vacation_until.map(|v| v as i64),
+            color_index.map(i64::from),
         ],
     )?;
     Ok(())
@@ -1337,20 +1378,30 @@ pub fn load_members(store: &Store, team_id: &str) -> Result<Vec<TeamMemberRecord
     read_members(&conn, team_id)
 }
 
+fn parse_member_color_index(role: &str, raw: Option<i64>) -> Option<u8> {
+    if leadership::is_leadership_seat(role) {
+        return None;
+    }
+    raw.filter(|&idx| (0..crate::storage::MEMBER_COLOR_COUNT as i64).contains(&idx))
+        .map(|idx| idx as u8)
+}
+
 fn read_members(conn: &Connection, team_id: &str) -> Result<Vec<TeamMemberRecord>> {
     let mut stmt = conn.prepare(
-        "SELECT team_id, session_id, display_name, role, use_worktree, sort_order, agent, args_json, profile, sleeping_at, role_prompt, vacation_since, vacation_until
+        "SELECT team_id, session_id, display_name, role, use_worktree, sort_order, agent, args_json, profile, sleeping_at, role_prompt, vacation_since, vacation_until, color_index
          FROM team_members WHERE team_id = ?1 ORDER BY sort_order ASC, rowid ASC",
     )?;
     let rows = stmt
         .query_map(params![team_id], |row| {
             let args_raw: String = row.get(7)?;
             let args: Vec<String> = serde_json::from_str(&args_raw).unwrap_or_default();
+            let role: String = row.get(3)?;
+            let color_index = parse_member_color_index(&role, row.get(13)?);
             Ok(TeamMemberRecord {
                 team_id: row.get(0)?,
                 session_id: row.get(1)?,
                 display_name: row.get(2)?,
-                role: row.get(3)?,
+                role,
                 use_worktree: row.get::<_, i64>(4)? != 0,
                 sort_order: row.get(5)?,
                 agent: row.get(6)?,
@@ -1360,6 +1411,7 @@ fn read_members(conn: &Connection, team_id: &str) -> Result<Vec<TeamMemberRecord
                 sleeping_at: row.get::<_, Option<i64>>(9)?.map(|v| v as u64),
                 vacation_since: row.get::<_, Option<i64>>(11)?.map(|v| v as u64),
                 vacation_until: row.get::<_, Option<i64>>(12)?.map(|v| v as u64),
+                color_index,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2161,6 +2213,7 @@ fn refresh_member_status(sessions: &Manager, store: &Store, id: &str, at: u64) -
         .cloned()
         .unwrap_or_default();
     let previous = entry.status.clone();
+    let previous_reply = entry.latest_reply.clone();
     let line_file = sessions
         .statusline_dir()
         .and_then(|dir| status_file(dir.join(format!("{id}.json"))));
@@ -2377,7 +2430,15 @@ fn refresh_member_status(sessions: &Manager, store: &Store, id: &str, at: u64) -
                 .is_some_and(|(state, _)| state == CliState::Idle)
         });
     let activity_changed = entry.activity.publish(at, idle);
-    let changed = pickup || written || activity_changed || previous != entry.status;
+    let reply_changed = match (&previous_reply, &entry.latest_reply) {
+        (None, None) => false,
+        (Some((k1, t1, a1)), Some((k2, t2, a2))) => {
+            k1 != k2 || a1 != a2 || (!Arc::ptr_eq(t1, t2) && t1 != t2)
+        }
+        _ => true,
+    };
+    let changed =
+        pickup || written || activity_changed || reply_changed || previous != entry.status;
     MEMBER_STATUS.lock().unwrap().insert(id.to_string(), entry);
     for marker in acknowledged.into_inner() {
         let result=store.0.lock().unwrap().execute(
@@ -2580,16 +2641,20 @@ fn summary_from_tasks(
         )
         .to_string();
 
-        let activity = MEMBER_STATUS
-            .lock()
-            .unwrap()
-            .get(&member.session_id)
-            .and_then(|entry| entry.activity.visible.clone());
+        let (activity, latest_reply) = {
+            let cache = MEMBER_STATUS.lock().unwrap();
+            let entry = cache.get(&member.session_id);
+            (
+                entry.and_then(|e| e.activity.visible.clone()),
+                entry.and_then(MemberLatestReply::from_status),
+            )
+        };
         member_views.push(TeamMemberView {
             attention: watchdog::member_attention(&snapshot.attention, tasks, &member.session_id),
             reviews: reviews.remove(&member.session_id).unwrap_or_default(),
             quota,
             activity,
+            latest_reply,
             vacation,
             cli_status: member_cli_status(&member.session_id),
             args: member.args,
@@ -2597,6 +2662,9 @@ fn summary_from_tasks(
             role_prompt: member.role_prompt,
             session_id: member.session_id,
             display_name: member.display_name,
+            color_index: (!leadership::is_leadership_seat(&member.role) && !effective)
+                .then_some(member.color_index)
+                .flatten(),
             role: member_effective_role(&member.role, effective),
             leadership_seat: seat,
             leadership_seat_archived: archived_seat,
@@ -4332,6 +4400,7 @@ async fn create_team(
                     sleeping_at: None,
                     vacation_since: None,
                     vacation_until: None,
+                    color_index: None,
                 },
             )?;
         }
@@ -4449,6 +4518,7 @@ async fn from_session(
                 sleeping_at: None,
                 vacation_since: None,
                 vacation_until: None,
+                color_index: None,
             },
         )?;
         let mut assignments = Vec::new();
@@ -4477,6 +4547,7 @@ async fn from_session(
                     sleeping_at: None,
                     vacation_since: None,
                     vacation_until: None,
+                    color_index: None,
                 },
             )?;
             let code = next_task_code(&state.store, &team_id)?;
@@ -4782,6 +4853,7 @@ async fn add_member(
                 sleeping_at: None,
                 vacation_since: None,
                 vacation_until: None,
+                color_index: None,
             },
         )?;
         append_event(
@@ -6235,7 +6307,7 @@ pub fn find_active_team_of_session(
     conn.query_row(
         "SELECT t.id, t.name, t.project_id, t.auto_worktree, t.idle_sleep_minutes, t.status, t.created_at, t.updated_at,
                 m.team_id, m.session_id, m.display_name, m.role, m.use_worktree, m.sort_order, m.agent, m.args_json, m.profile, m.sleeping_at,
-                t.notify_leader, m.role_prompt, m.vacation_since, m.vacation_until, t.watchdog_profile
+                t.notify_leader, m.role_prompt, m.vacation_since, m.vacation_until, t.watchdog_profile, m.color_index
          FROM team_members m
          JOIN teams t ON t.id = m.team_id
          WHERE m.session_id = ?1 AND t.status != 'archived'
@@ -6245,6 +6317,8 @@ pub fn find_active_team_of_session(
         |row| {
             let args_raw: String = row.get(15)?;
             let args: Vec<String> = serde_json::from_str(&args_raw).unwrap_or_default();
+            let role: String = row.get(11)?;
+            let color_index = parse_member_color_index(&role, row.get(23)?);
             Ok((
                 TeamRecord {
                     id: row.get(0)?,
@@ -6262,7 +6336,7 @@ pub fn find_active_team_of_session(
                     team_id: row.get(8)?,
                     session_id: row.get(9)?,
                     display_name: row.get(10)?,
-                    role: row.get(11)?,
+                    role,
                     use_worktree: row.get::<_, i64>(12)? != 0,
                     sort_order: row.get(13)?,
                     agent: row.get(14)?,
@@ -6272,6 +6346,7 @@ pub fn find_active_team_of_session(
                     sleeping_at: row.get::<_, Option<i64>>(17)?.map(|v| v as u64),
                     vacation_since: row.get::<_, Option<i64>>(20)?.map(|v| v as u64),
                     vacation_until: row.get::<_, Option<i64>>(21)?.map(|v| v as u64),
+                    color_index,
                 },
             ))
         },
@@ -6415,7 +6490,7 @@ fn record_approval_resolved(store: &Store, approval_id: &str, outcome: &Outcome)
     };
     let locks = team_locks(&team_id);
     let _write = hold(&locks.write);
-    let (session_id, task_id, paused) = {
+    let (session_id, task_id, paused, resolved_at) = {
         let conn = store.0.lock().unwrap();
         let Some((seq, _, session_id, task_id, raw)) = find(&conn)? else {
             return Ok(false);
@@ -6424,7 +6499,9 @@ fn record_approval_resolved(store: &Store, approval_id: &str, outcome: &Outcome)
         if payload["resolved"] == json!(true) {
             return Ok(false);
         }
+        let resolved_at = now();
         payload["resolved"] = json!(true);
+        payload["resolvedAt"] = json!(resolved_at);
         payload["decision"] = json!(outcome.decision());
         if let Some(message) = outcome.message() {
             payload["decisionMessage"] = json!(message);
@@ -6454,10 +6531,10 @@ fn record_approval_resolved(store: &Store, approval_id: &str, outcome: &Outcome)
             conn.execute(
                 "UPDATE team_tasks SET status = 'blocked', updated_at = ?1, wait_reason = NULL
                  WHERE team_id = ?2 AND assignee_session_id = ?3 AND status IN ('running', 'pending', 'waiting_approval')",
-                params![now() as i64, team_id, session_id],
+                params![resolved_at as i64, team_id, session_id],
             )?;
         }
-        (session_id, task_id, paused)
+        (session_id, task_id, paused, resolved_at)
     };
     // 你拒絕了、任務暫停：統籌知道（跟著下一則通知或你給統籌的訊息送）。
     for task in load_tasks(store, &team_id)?
@@ -6470,6 +6547,7 @@ fn record_approval_resolved(store: &Store, approval_id: &str, outcome: &Outcome)
         "text": approval_outcome_label(outcome),
         "approvalId": approval_id,
         "decision": outcome.decision(),
+        "resolvedAt": resolved_at,
     });
     if let Some(message) = outcome.message() {
         payload["decisionMessage"] = json!(message);
@@ -10156,6 +10234,22 @@ fn check_resume_reassign(
     )
 }
 
+const DISPATCH_PROMPT_MAX_CHARS: usize = 4_000;
+
+/// 為 `dispatch` 事件附加本次實際送出的派工內容；無內容時不加欄位，超過 4000 字時截斷並標記 `promptTruncated`。
+fn dispatch_event_payload(mut payload: Value, effective_prompt: Option<&str>) -> Value {
+    if let Some(raw) = effective_prompt.filter(|s| !s.trim().is_empty()) {
+        let mut chars = raw.chars();
+        let clipped: String = chars.by_ref().take(DISPATCH_PROMPT_MAX_CHARS).collect();
+        let truncated = chars.next().is_some();
+        payload["prompt"] = json!(clipped);
+        if truncated {
+            payload["promptTruncated"] = json!(true);
+        }
+    }
+    payload
+}
+
 /// HTTP 的使用者操作沿用頁面派工權限，CLI 則在入列交易內重驗原當值者。
 fn assign_instruction(
     state: &AppState,
@@ -10527,12 +10621,15 @@ fn assign_instruction(
                 "dispatch",
                 actor,
                 Some(&task.id),
-                json!({
-                    "text": format!("已将任务 {code} 分派给「{member_name}」：{title}（等待资源，暂缓唤醒）"),
-                    "assignments": [{"code": code, "title": title, "sessionId": real_session_id, "memberName": member_name}],
-                    "requestKey": key,
-                    "waitReason": waiting.wait_reason,
-                }),
+                dispatch_event_payload(
+                    json!({
+                        "text": format!("已将任务 {code} 分派给「{member_name}」：{title}（等待资源，暂缓唤醒）"),
+                        "assignments": [{"code": code, "title": title, "sessionId": real_session_id, "memberName": member_name}],
+                        "requestKey": key,
+                        "waitReason": waiting.wait_reason,
+                    }),
+                    effective_prompt.as_deref(),
+                ),
             )?;
             tx.commit()?;
         }
@@ -10757,11 +10854,14 @@ fn assign_instruction(
                 "dispatch",
                 actor,
                 Some(&task.id),
-                json!({
-                    "text":format!("已将任务 {code} {action}给「{member_name}」：{title}"),
-                    "assignments":[{"code":code,"title":title,"sessionId":real_session_id,"memberName":member_name}],
-                    "requestKey":key,"taskAction":if original.is_some(){"resume"}else{"assign"},
-                }),
+                dispatch_event_payload(
+                    json!({
+                        "text":format!("已将任务 {code} {action}给「{member_name}」：{title}"),
+                        "assignments":[{"code":code,"title":title,"sessionId":real_session_id,"memberName":member_name}],
+                        "requestKey":key,"taskAction":if original.is_some(){"resume"}else{"assign"},
+                    }),
+                    effective_prompt.as_deref(),
+                ),
             )?;
             Ok((items.to_vec(), steer, auto_recorded))
         };
@@ -11618,6 +11718,7 @@ mod tests {
             sleeping_at: None,
             vacation_since: None,
             vacation_until: None,
+            color_index: None,
         }
     }
 
@@ -11801,6 +11902,8 @@ mod tests {
             |sid: &str, name: &str, role: &str, state: &str, vac: Option<MemberVacation>| {
                 TeamMemberView {
                     attention: None,
+                    color_index: None,
+                    latest_reply: None,
                     session_id: sid.into(),
                     display_name: name.into(),
                     role: role.into(),
@@ -14377,6 +14480,8 @@ mod tests {
     fn the_status_text_is_short_and_names_the_caller() {
         let member = |session: &str, name: &str, role: &str, state: &str| TeamMemberView {
             attention: None,
+            color_index: None,
+            latest_reply: None,
             quota: None,
             activity: None,
             vacation: None,
@@ -14778,6 +14883,7 @@ pub(crate) fn add_member_for_test(store: &Store, team_id: &str, session_id: &str
             sleeping_at: None,
             vacation_since: None,
             vacation_until: None,
+            color_index: None,
         },
     )
     .unwrap();
@@ -14862,6 +14968,7 @@ mod process_tests {
             sleeping_at: None,
             vacation_since: None,
             vacation_until: None,
+            color_index: None,
         };
         insert_member(&fixture.store, &member).unwrap();
         (team, member)
@@ -15228,6 +15335,7 @@ mod process_tests {
             sleeping_at: None,
             vacation_since: None,
             vacation_until: None,
+            color_index: None,
         };
         insert_member(&fixture.store, &member).unwrap();
         let (sid, _) =
@@ -16335,6 +16443,7 @@ mod process_tests {
                 sleeping_at: None,
                 vacation_since: None,
                 vacation_until: None,
+                color_index: None,
             };
             insert_member(&fixture.store, &member).unwrap();
             insert_task(
@@ -16960,6 +17069,7 @@ mod process_tests {
             sleeping_at: None,
             vacation_since: None,
             vacation_until: None,
+            color_index: None,
         };
         let mut peer = TeamMemberRecord {
             team_id: team.id.clone(),
@@ -16975,6 +17085,7 @@ mod process_tests {
             sleeping_at: None,
             vacation_since: None,
             vacation_until: None,
+            color_index: None,
         };
         insert_member(&fixture.store, &worker).unwrap();
         insert_member(&fixture.store, &peer).unwrap();
