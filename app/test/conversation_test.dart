@@ -18,6 +18,7 @@ import 'package:tap_code/ui/controls.dart' show Spinner, mix;
 import 'package:tap_code/ui/icon.dart';
 import 'package:tap_code/ui/markdown.dart' show MarkdownView;
 import 'package:tap_code/logic/view_prefs.dart' show ViewPrefsData;
+import 'package:tap_code/logic/yarn.dart' show WeaveDyes;
 import 'package:tap_code/ui/view_prefs.dart' show ViewPrefs;
 
 import 'approval_test.dart' show lineOf, styleIn;
@@ -98,6 +99,7 @@ Widget view(
   bool live = false,
   bool markdown = false,
   String agent = 'claude',
+  WeaveDyes? weave,
 }) => Builder(
   // 底色照主題（會話畫面給的），截圖才看得出深色的樣子。
   builder: (context) => ColoredBox(
@@ -108,6 +110,7 @@ Widget view(
       live: live,
       onMissing: (_) {},
       footer: footer,
+      weave: weave,
       reply: markdown ? (text, image) => MarkdownView(text, image: image) : null,
     ),
   ),

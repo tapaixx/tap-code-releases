@@ -1,4 +1,4 @@
-// 紗與染色（純邏輯，不碰畫面）：團隊的布、對話裡的織帶、側欄的小織樣都用這一份。
+// 紗與染色（純邏輯，不碰畫面）：團隊的布與對話裡的織帶都用這一份。
 //
 // 一塊布只是一格一格的交點，每一格記三件事：誰在上（緯線或經線）、兩條紗各是什麼顏色、那條紗往前往後還浮幾格。
 // 紗的圓度、捻度與光影由 `shaders/yarn.frag` 逐點計算。
@@ -99,7 +99,7 @@ class YarnCells {
 
 /// 一塊布的染色：底布與布邊跟著主題，成員色固定。
 class WeaveDyes {
-  /// [small] 是只有幾條緯線的小塊（織帶、織樣）：深色時底布要亮一些，才看得出是一塊布。
+  /// [small] 是只有幾條緯線的小塊（織帶）：深色時底布要亮一些，才看得出是一塊布。
   WeaveDyes({required this.dark, required this.brand, this.small = false}) {
     linenA = weaveRgb(dark ? (small ? 0x3A415E : 0x2B3148) : 0xEBE4D6);
     linenB = weaveRgb(dark ? (small ? 0x485072 : 0x333A54) : 0xF6F1E7);
@@ -121,7 +121,7 @@ class WeaveDyes {
   /// 布邊與派工線：主題的品牌色染深。
   late final WeaveRgb selvage;
 
-  /// 品牌色的紗：會話的那條線、織帶的邊。
+  /// 品牌色的紗：織帶的邊。
   late final WeaveRgb thread;
 
   /// 八位成員的紗。

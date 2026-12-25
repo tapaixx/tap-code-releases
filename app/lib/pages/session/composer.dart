@@ -43,7 +43,6 @@ import '../../ui/theme_surface.dart';
 import '../../ui/toast.dart' show showToast;
 import '../../ui/ui_scale.dart';
 import '../../ui/view_prefs.dart';
-import '../../ui/weave/thread_marks.dart' show ThreadMark, ThreadPart;
 import 'command_sheet.dart' show showCommandSheet;
 import 'composer_pills.dart';
 import 'slash_suggestions.dart';
@@ -1735,7 +1734,7 @@ class _ComposerState extends State<Composer> with TickerProviderStateMixin {
                 builder: (context, part) => ComposerRing(
                   focused: focused,
                   borderRadius: part.hasRadius ? part.radiusOver(radius, scale: px) : radius,
-                  child: ThreadMark(part: ThreadPart.dock, data: widget.flatTop, child: card(part)),
+                  child: card(part),
                 ),
               ),
             ),

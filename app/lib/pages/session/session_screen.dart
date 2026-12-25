@@ -77,6 +77,7 @@ import '../../logic/dispatch.dart' show dispatchedFrom;
 import '../../logic/steps.dart' show chatLive;
 import '../../logic/seen.dart' show reconcileAttention;
 import '../../logic/work_dock.dart' show WorkDockDispatchSummary, workDockOf;
+import '../../logic/yarn.dart' show WeaveDyes;
 import '../../logic/turn_result.dart' show latestFinished, testStatus, turnResult;
 import '../../logic/composer.dart';
 import '../../logic/send_confirm.dart' show confirmUnknownSend, newlyQueued, queueUnconfirmedNotice, queuedIdsWithText;
@@ -87,7 +88,6 @@ import '../../logic/team.dart' show TeamSummary, teamSummaryText, teamWatchdogSu
 import '../../logic/team_session.dart'
     show LeaderPromptKind, LeaderRounds, LeaderTab, leaderPrompt, squashTeamText, looksLikeTeamSystemHead;
 import '../../logic/preview_feedback.dart' show ComposerFeedback, devDraftKey, withFeedback;
-import '../../logic/yarn.dart' show WeaveDyes;
 import '../../plugins/composer_addons.dart';
 import '../../plugins/host.dart' show PluginHost, cpaQuotaPlugin;
 import '../../plugins/lang_convert/folding.dart' show foldWithLangConvert;
@@ -140,8 +140,6 @@ import '../../ui/theme_surface.dart';
 import '../../ui/toast.dart';
 import '../../ui/ui_scale.dart';
 import '../../ui/view_prefs.dart';
-import '../../ui/weave/thread_marks.dart' show ThreadHome, ThreadMark, ThreadPart;
-import '../../ui/weave/thread_stage.dart' show ThreadStage;
 import '../../widgets/team_system_message.dart' show sessionSystemRailText, sessionSystemUserItem;
 import '../actions_sheet.dart';
 import '../aside_sheet.dart';
@@ -5950,23 +5948,17 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   PanelMode? _panelLeaving;
   Timer? _panelTimer;
 
-  /// 织线：從側欄選中的會話到輸入卡的那條線。一直包著同一層，開關、換到終端時底下的對話與輸入卡不重建。
-  Widget _threaded(Widget child, {required bool enabled, required bool working}) {
+  /// 织线開著時，對話裡每輪工作那條帶子的染色：邊是這個 CLI 的顏色。
+  WeaveDyes? _weave(BuildContext context) {
+    if (!ViewPrefs.weaveOf(context)) return null;
     final theme = TapTheme.of(context), brand = cliOf(widget.session.agent)?.pixelAccent?.$1 ?? theme.colors.brand;
-    return ThreadStage(
-      enabled: enabled && ViewPrefs.weaveOf(context),
-      dyes: WeaveDyes(dark: theme.dark, brand: brand.toARGB32() & 0xFFFFFF, small: true),
-      working: working,
-      idle: Color.lerp(theme.colors.border, theme.colors.mutedFg, 0.3)!,
-      sidebar: ThreadHome.maybeOf(context),
-      child: child,
-    );
+    return WeaveDyes(dark: theme.dark, brand: brand.toARGB32() & 0xFFFFFF, small: true);
   }
 
   /// 會話區（頂欄以下）加上電腦的右側欄：對話區還留得下 560 時並排，不夠寬時浮在對話上面（點外面收起）。收起時這一欄當場
   /// 收回、對話一次變寬，卡片照原來的大小浮在對話右邊滑出去（150 毫秒）。[pet] 畫在對話上面、浮層底下（網頁端浮層的
   /// 遮罩與卡片蓋住輸入卡上的寵物）。
-  Widget _withInspector(Widget content, InspectorData data, {Widget? pet, required _Wrap thread}) => LayoutBuilder(
+  Widget _withInspector(Widget content, InspectorData data, {Widget? pet}) => LayoutBuilder(
     builder: (context, box) {
       final room = box.maxWidth / desktopPx;
       final viewport = MediaQuery.sizeOf(context).width / desktopPx;
@@ -6024,7 +6016,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                         ViewPrefs.of(context).chatWidth,
                         px: UiScale.touchOf(context) ? 1 : desktopPx,
                       ),
-                      child: _withShellDock(thread(content)),
+                      child: _withShellDock(content),
                     ),
                   ),
                 ),
@@ -7454,6 +7446,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                     feed: _feed!,
                                                     agent: session.agent,
                                                     live: working,
+                                                    weave: _weave(context),
                                                     select: rounds == null
                                                         ? null
                                                         : (items) => team!.rounds(items).of(leaderTab),
@@ -8205,11 +8198,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                         inspectorData,
                         // 像素寵物：疊在對話與輸入卡上面（身體伸出輸入卡外，點得到；抽屜、小框、浮起的右側欄照舊蓋在牠上面）。
                         pet: pet,
-                        thread: (child) => _threaded(
-                          child,
-                          enabled: chatView && _feed != null && !hideComposer && !inDashboard && !inFlow && !liveInChat,
-                          working: working,
-                        ),
                       ),
                     ),
                   ],
@@ -8626,28 +8614,22 @@ class EndedCard extends StatelessWidget {
         ],
       );
     }
-    return ThreadMark(
-      part: ThreadPart.dock,
-      child: Container(
-        padding: EdgeInsets.all(14 * k),
-        decoration: BoxDecoration(
-          color: c.bg,
-          borderRadius: BorderRadius.circular(TapSizes.radiusXl * k),
-          border: Border.all(color: c.border, width: k),
-          // `--shadow-float` 的位移、模糊、擴散也是 CSS 像素。
-          boxShadow: [for (final shadow in shadows.shadowFloat) shadow.scale(k)],
-        ).withInset([for (final shadow in shadows.floatInset) shadow.scale(k)]),
-        child: body,
-      ),
+    return Container(
+      padding: EdgeInsets.all(14 * k),
+      decoration: BoxDecoration(
+        color: c.bg,
+        borderRadius: BorderRadius.circular(TapSizes.radiusXl * k),
+        border: Border.all(color: c.border, width: k),
+        // `--shadow-float` 的位移、模糊、擴散也是 CSS 像素。
+        boxShadow: [for (final shadow in shadows.shadowFloat) shadow.scale(k)],
+      ).withInset([for (final shadow in shadows.floatInset) shadow.scale(k)]),
+      child: body,
     );
   }
 }
 
 /// 輸入區照對話欄限寬、置中（[limit] 為假、或外面沒有給對話欄的寬度時佔滿）。[inset] 是輸入區左右的內距。整塊是網頁端的
 /// `.session .dock`：焦點在裡面（輸入卡、狀態列小框裡的欄位）時鍵盤打開，主題的底跟著上移（[KeyboardLift]）。
-/// 在一塊內容外面多包一層。
-typedef _Wrap = Widget Function(Widget child);
-
 class _DockColumn extends StatelessWidget {
   const _DockColumn({required this.limit, required this.inset, required this.child});
 

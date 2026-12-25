@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 织线（设置「外观 → 织线」）預覽：團隊「流程 → 按时间」的布，與側欄選中的會話、對話、輸入卡之間的那條線。
+// 织线（设置「外观 → 织线」）預覽：團隊「流程 → 按时间」的布，與對話裡每輪工作織成的帶子。
 // 資料是 weave-seed.mjs 的虛構團隊，全部經真的測試後端。電腦與手機各用一個後端同時擷取：同一個會話的輸入權只在一台裝置上，
 // 共用時會互相搶走；後端起來後五分鐘內要截完。
 //
@@ -17,14 +17,13 @@ const { chromium } = loadPlaywright();
 
 const browser = await chromium.launch();
 
-/// 新分頁：晚上八點多，已開啟织线（與在设置裡按開關寫的是同一項偏好）。
+/// 新分頁：晚上八點多，深淺照這個畫面（织线預設開啟，不必另外設定）。
 const woven = (view, timezoneId) => ({
   newContext: async (settings) => {
     const context = await inTimezone(browser, timezoneId).newContext(settings);
     await context.addInitScript((variant) => {
       const key = 'tap-code.app.prefs.json';
-      const prefs = JSON.parse(localStorage.getItem(key) ?? '{}');
-      if (!prefs.weave) localStorage.setItem(key, JSON.stringify({ themeVariant: variant, ...prefs, weave: true }));
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ themeVariant: variant }));
     }, view.dark ? 'dark' : 'light');
     // 側欄標題旁是這台機器的主機名稱：圖片會公開，換成虛構的名字
     await context.route('**/api/v1/info', async (route) => {

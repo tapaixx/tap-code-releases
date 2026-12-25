@@ -25,6 +25,7 @@ import 'package:tap_code/ui/float_portal.dart' show FloatHost;
 import 'package:tap_code/ui/icon.dart';
 import 'package:tap_code/ui/option_menu.dart' show optionMenuKey;
 import 'package:tap_code/ui/ui_scale.dart';
+import 'package:tap_code/ui/view_prefs.dart';
 
 import 'flutter_test_config.dart' show testSans;
 import 'reconnect_test.dart' show FakeApi;
@@ -416,12 +417,16 @@ Widget _wrapApp(
     data: MediaQuery.of(context).copyWith(disableAnimations: disableAnimations),
     child: UiScale(
       touch: touch,
-      child: TapThemeScope(
-        brightness: brightness,
-        pack: null,
-        child: FloatHost(
-          child: Builder(
-            builder: (context) => ColoredBox(color: TapTheme.colorsOf(context).bg, child: inner!),
+      // 這裡驗的是關閉织线時的清單；布面另見 team_weave_view_test.dart
+      child: ViewPrefs(
+        data: ViewPrefsData.defaults(touch: touch, weave: false),
+        child: TapThemeScope(
+          brightness: brightness,
+          pack: null,
+          child: FloatHost(
+            child: Builder(
+              builder: (context) => ColoredBox(color: TapTheme.colorsOf(context).bg, child: inner!),
+            ),
           ),
         ),
       ),

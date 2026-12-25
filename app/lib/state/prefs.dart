@@ -360,9 +360,9 @@ class Prefs extends ChangeNotifier {
   bool get mascots => _values['mascots'] != false;
   set mascots(bool on) => _set('mascots', on ? null : false);
 
-  /// 织线（見 ViewPrefs.weave）。
-  bool get weave => _values['weave'] == true;
-  set weave(bool on) => _set('weave', on ? true : null);
+  /// 织线（預設開，見 ViewPrefs.weave）。
+  bool get weave => _values['weave'] != false;
+  set weave(bool on) => _set('weave', on ? null : false);
 
   /// 介面字號（5–17；沒設過時觸控 13、滑鼠 14，網頁端的 uiSize）：整個介面照它等比縮放。
   int uiSize({required bool touch}) => _size('uiSize', touch ? 13 : 14, 5, 17);

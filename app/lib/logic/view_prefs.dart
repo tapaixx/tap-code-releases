@@ -61,14 +61,14 @@ class ViewPrefsData {
     required this.enterSends,
     required this.keybar,
     this.mascots = true,
-    this.weave = false,
+    this.weave = true,
     this.chatWidth = 'full',
     this.shellDock = 'side',
   });
 
   /// 沒有設定過時（網頁端 storage.ts 的 defaultPrefs）。
-  const ViewPrefsData.defaults({required bool touch})
-    : this(uiSize: touch ? 13 : 14, chatSize: touch ? 14 : 15, enterSends: !touch, keybar: touch);
+  const ViewPrefsData.defaults({required bool touch, bool weave = true})
+    : this(uiSize: touch ? 13 : 14, chatSize: touch ? 14 : 15, enterSends: !touch, keybar: touch, weave: weave);
 
   /// 介面字號與對話字號（網頁端的像素）。
   final int uiSize;
@@ -82,7 +82,7 @@ class ViewPrefsData {
   final bool keybar;
   final bool mascots;
 
-  /// 织线：選中的會話以一條細線連到對話與輸入卡，每輪工作織成帶子，團隊「按时间」畫成布（設定「外观」）。
+  /// 织线：對話裡每輪工作織成帶子，團隊「按时间」畫成布（設定「外观」）。
   final bool weave;
 
   /// 電腦上對話欄的寬度（readable、wide、full）與另開的終端放哪裡（side、bottom）。

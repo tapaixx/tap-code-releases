@@ -1,4 +1,4 @@
-// 會話的織帶與織樣（純邏輯）：Agent 做的每一步是一段緯線，一輪工作織成一條帶子。
+// 會話的織帶（純邏輯）：Agent 做的每一步是一段緯線，一輪工作織成一條帶子。
 //
 // 讀檔是紗的本色，改檔是靛藍斜紋，運行是青色山形，搜尋是綠色緞紋，思考是淡紫，子代理是梅紅，失敗是從中間斷開的紅。
 // 花的時間越久，那一段越寬（開平方，十分鐘的一步不會把其他步驟擠掉）。
@@ -151,10 +151,4 @@ bool _weftUp(StitchKind kind, int x, int y) => switch (kind) {
   StitchKind.think => x % 3 != 0,
   StitchKind.agent => (x % 8 - 4).abs() + (y % 8 - 4).abs() != 3,
   StitchKind.fail => (x + y * 2) % 5 != 0,
-};
-
-/// 某一種線露在外面的顏色（展開的步驟旁邊那一縷線頭用）。讀檔的本色太淡，換成深一點的麻色。
-int stitchColor(StitchKind kind, WeaveDyes dyes) => switch (kind) {
-  StitchKind.read || StitchKind.other => dyes.dark ? 0x686E8A : 0xC4B8A0,
-  _ => _dyeOf(kind, dyes).packed,
 };
