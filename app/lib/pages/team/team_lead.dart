@@ -21,6 +21,7 @@ import '../../logic/mention.dart' show mentionMatches;
 import '../../logic/team.dart';
 import '../../logic/team_dashboard.dart' show DashboardTab;
 import '../../logic/team_flow.dart' show FlowWait, teamFlowSupported;
+import '../../logic/team_timeline.dart' show TimelineWait, teamTimelineSupported;
 import '../../logic/team_member_detail.dart' show teamMemberSeatKey;
 import '../../logic/team_pending.dart';
 import '../../logic/team_pill.dart';
@@ -31,6 +32,7 @@ import '../../plugins/composer_addons.dart';
 import '../../state/prefs.dart';
 import '../../state/team_dashboard.dart';
 import '../../state/team_flow.dart';
+import '../../state/team_timeline.dart';
 import '../../state/teams.dart';
 import '../../state/workspace.dart';
 import '../../theme/theme.dart';
@@ -279,6 +281,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     if (summary case final team?) {
       _dashboard?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
       _flow?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
+      _timeline?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
     }
     notifyListeners();
   }
@@ -290,6 +293,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
       ..write(canWatchdog ? '1' : '0')
       ..write(canCancel ? '1' : '0')
       ..write(canDashboard ? '1' : '0')
+      ..write(canTimeline ? '1' : '0')
       ..write(canLeaderLeave ? '1' : '0');
     if (team == null) return buf.toString();
     final screenSid = screenSessionId;
@@ -359,6 +363,8 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed) return;
     _flow?.setSupported(canFlow);
     _flow?.noteLink(space.link);
+    _timeline?.setSupported(canTimeline);
+    _timeline?.noteLink(space.link);
     _syncLocalWaitGrace(clock.now().millisecondsSinceEpoch);
     final fp = _memberWaitingFingerprint();
     if (fp == _lastSpaceWaitingFp) return;
@@ -441,6 +447,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     _dashboard?.dispose();
     dashboardScroll.dispose();
     _flow?.dispose();
+    _timeline?.dispose();
     flowScroll.dispose();
     _dropAddons();
     super.dispose();
@@ -684,7 +691,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 會話切走、App 進背景或回來時：打開過面板或流程就通知會話頁重畫，讓 `visible` 跟著變。
   void _syncDashboard() {
-    if (_dashboard != null || _flow != null) notifyListeners();
+    if (_dashboard != null || _flow != null || _timeline != null) notifyListeners();
   }
 
   /// 打開過「面板」（之後面板留在樹裡，切回時捲動位置照舊）。
@@ -716,7 +723,79 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 打開過「流程」（之後留在樹裡，切回時維持展開、篩選與捲動位置）。
-  bool get flowOpened => _flow != null;
+  bool get flowOpened => _flow != null || _timeline != null;
+
+  /// 伺服器回報支援團隊時間線接口（`capabilities.teamTimeline`）；未支援時流程頁隱藏「按时间」切換。
+  bool get canTimeline => teamTimelineSupported(space.capabilities);
+
+  TeamTimelineController? _timeline;
+
+  /// 流程分頁「按时间」時間線控制器（與流程分頁同生命週期，首次存取時建立）。
+  TeamTimelineController get timeline {
+    final existing = _timeline;
+    if (existing != null) return existing;
+    final created = TeamTimelineController(
+      api: space.api,
+      teamId: teamId,
+      supported: canTimeline,
+      initialLink: space.link,
+    );
+    if (summary case final team?) created.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
+    return _timeline = created;
+  }
+
+  /// 從時間線詳情列點擊「查看过程」：依成員會話與可選任務開啟過程抽屜或對話頁。
+  void openProcessBySession(String sessionId, {String? taskId}) {
+    if (_disposed || sessionId.isEmpty) return;
+    if (sessionId == screenSessionId || sessionId == leader?.sessionId) {
+      show(chatLatest, tab: LeaderTab.chat);
+      return;
+    }
+    final member = summary?.memberBySession(sessionId);
+    if (member != null && !member.isStandby && !member.sessionId.startsWith('pending:')) {
+      TeamWorkCard? card;
+      if (taskId != null && taskId.isNotEmpty && controller.loaded) {
+        card = layout.cards.where((c) => c.taskId == taskId && c.sessionId == sessionId).lastOrNull;
+      }
+      openProcess(member, card);
+      return;
+    }
+    setup.onOpenSession(sessionId);
+  }
+
+  /// 從時間線點擊「<成员> 在等你」或等待詳情：交由既有的審批／待處理定位流程處理。
+  void locateWaitFromTimeline(TimelineWait wait) {
+    if (_disposed) return;
+    final sid = wait.sessionId;
+    final isLeaderSession = sid.isNotEmpty && (sid == screenSessionId || sid == leader?.sessionId);
+    final member = sid.isNotEmpty && !isLeaderSession ? summary?.memberBySession(sid) : null;
+    if ((wait.kind == 'approval' || wait.kind == 'question') && wait.id.isNotEmpty) {
+      final approvalId = wait.id.startsWith('approval:') ? wait.id.substring('approval:'.length) : wait.id;
+      if (controller.loaded && layout.loose.any((ev) => ev.kind == 'approval' && ev.approvalId == approvalId)) {
+        _focusApproval(approvalId);
+        return;
+      }
+      if (member != null) {
+        showPendingMember(member.sessionId);
+        return;
+      }
+      if (isLeaderSession) {
+        show(chatLatest, tab: LeaderTab.chat);
+        return;
+      }
+      _focusApproval(approvalId);
+      return;
+    }
+    if (member != null) {
+      showPendingMember(member.sessionId);
+      return;
+    }
+    if (isLeaderSession) {
+      show(chatLatest, tab: LeaderTab.chat);
+      return;
+    }
+    showPending();
+  }
 
   /// 流程分頁自己的捲動位置。
   final flowScroll = ScrollController();

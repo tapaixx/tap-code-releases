@@ -57,7 +57,7 @@ class TeamMemberAvatar extends StatelessWidget {
   );
 }
 
-/// 只知道會話 ID 與 CLI 的地方（面板的統計、分支改動、時間線泳道）用的成員頭像。
+/// 只知道會話 ID 與 CLI 的地方（面板的統計、分支改動、時間線）用的成員頭像。
 class TeamSeatAvatar extends StatelessWidget {
   const TeamSeatAvatar({
     super.key,

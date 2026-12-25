@@ -5610,6 +5610,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                 enabled: flow,
                                 child: TeamFlowView(
                                   controller: team.flow,
+                                  timeline: team.timeline,
+                                  serverId: widget.space.server.id,
                                   visible: flow && team.onScreen,
                                   scroll: team.flowScroll,
                                   prefs: widget.prefs,
@@ -5623,6 +5625,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                   onLocateWait: team.locateWaitFromFlow,
                                   onLocate: team.locateFromFlow,
                                   onOpenMember: team.openMemberById,
+                                  onOpenTask: team.showTask,
+                                  onOpenProcess: team.openProcessBySession,
+                                  onOpenTimelineWait: team.locateWaitFromTimeline,
+                                  onOpenTimelineVerify: (jobId) => _openTeam(TeamInspectorTab.verify, verifyJob: jobId),
                                   onOpenUpdate: widget.onSettings == null
                                       ? null
                                       : () => widget.onSettings!(SectionId.update),

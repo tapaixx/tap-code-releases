@@ -516,6 +516,56 @@ class Prefs extends ChangeNotifier {
     _setNavigation('teamLeaderTabs', stored);
   }
 
+  /// 團隊流程分頁的顯示模式（`'byRequirement'` 或 `'byTime'`，依伺服器與團隊記憶）。
+  String? teamFlowMode(String teamId, {String? serverId}) =>
+      _teamScopedString('teamFlowMode', teamId, serverId: serverId);
+
+  void setTeamFlowMode(String teamId, String mode, {String? serverId}) =>
+      _setTeamScopedString('teamFlowMode', teamId, mode, serverId: serverId);
+
+  /// 團隊流程「按时间」記憶的時間範圍（`'6h'`、`'24h'`、`'3d'`、`'7d'`，依伺服器與團隊記憶）。
+  String? teamTimelineRange(String teamId, {String? serverId}) =>
+      _teamScopedString('teamTimelineRange', teamId, serverId: serverId);
+
+  void setTeamTimelineRange(String teamId, String? rangeId, {String? serverId}) =>
+      _setTeamScopedString('teamTimelineRange', teamId, rangeId, serverId: serverId);
+
+  /// 團隊流程「按时间」記憶的成員篩選（成員 `sessionId`；`null` 為全部成員，依伺服器與團隊記憶）。
+  String? teamTimelineMember(String teamId, {String? serverId}) =>
+      _teamScopedString('teamTimelineMember', teamId, serverId: serverId);
+
+  void setTeamTimelineMember(String teamId, String? memberSessionId, {String? serverId}) =>
+      _setTeamScopedString('teamTimelineMember', teamId, memberSessionId, serverId: serverId);
+
+  String? _teamScopedString(String navKey, String teamId, {String? serverId}) {
+    if (teamId.isEmpty) return null;
+    final key = (serverId != null && serverId.isNotEmpty) ? '$serverId:$teamId' : teamId;
+    return switch (_navigation(navKey)) {
+      final Map stored when stored[key] is String => stored[key] as String,
+      _ => null,
+    };
+  }
+
+  void _setTeamScopedString(String navKey, String teamId, String? value, {String? serverId}) {
+    if (teamId.isEmpty) return;
+    final key = (serverId != null && serverId.isNotEmpty) ? '$serverId:$teamId' : teamId;
+    final stored = switch (_navigation(navKey)) {
+      final Map m => {...m.cast<String, Object?>()},
+      _ => <String, Object?>{},
+    };
+    if (value == null || value.isEmpty) {
+      if (!stored.containsKey(key)) return;
+      stored.remove(key);
+    } else {
+      if (stored[key] == value) return;
+      stored[key] = value;
+      if (stored.length > 64) {
+        stored.remove(stored.keys.first);
+      }
+    }
+    _setNavigation(navKey, stored.isEmpty ? null : stored);
+  }
+
   /// 團隊流程分頁的顯示密度偏好（`true` 緊湊、`false` 標準、`null` 未設定時依需求數預設）。
   bool? teamFlowCompact(String teamId) => switch (_navigation('teamFlowCompact')) {
     final Map stored when stored[teamId] is bool => stored[teamId] as bool,
