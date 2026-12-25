@@ -19,7 +19,9 @@ import 'package:tap_code/logic/turn_rail.dart' show railPrompts;
 import 'package:tap_code/pages/session/conversation.dart' show Conversation;
 import 'package:tap_code/pages/session/session_screen.dart';
 import 'package:tap_code/pages/session/transcript_peek.dart';
+import 'package:tap_code/pages/team/team_chat.dart' show TeamChatProcessView;
 import 'package:tap_code/pages/team/team_lead.dart' show TeamLeadSetup;
+import 'package:tap_code/pages/team/team_tap.dart' show TeamTap;
 import 'package:tap_code/pages/team/team_notice.dart' show TeamNoticeCard, TeamNoticeLine, TeamPrefaceNote;
 import 'package:tap_code/state/servers.dart' show Server;
 import 'package:tap_code/state/steer_watch.dart';
@@ -126,6 +128,29 @@ Future<void> _mountSession(
   );
   for (var i = 0; i < 8; i++) {
     await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+/// 「团队动态」只看團隊通知，並把每一則展開成卡片。
+Future<void> _openNotices(WidgetTester tester) async {
+  Future<void> settle() async {
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+  }
+
+  await tester.tap(find.byKey(const ValueKey('team-chat-filter')));
+  await settle();
+  await tester.tap(find.text('团队通知').last);
+  await settle();
+  final rows = find.byType(TeamChatProcessView);
+  expect(rows, findsWidgets);
+  for (var i = 0; i < rows.evaluate().length; i++) {
+    if (find.descendant(of: rows.at(i), matching: find.byType(TeamNoticeCard)).evaluate().isNotEmpty) continue;
+    await tester.ensureVisible(rows.at(i));
+    await settle();
+    await tester.tap(find.descendant(of: rows.at(i), matching: find.byType(TeamTap)).first);
+    await settle();
   }
 }
 
@@ -827,15 +852,12 @@ void main() {
       expect(tester.widget<TeamPrefaceNote>(find.byType(TeamPrefaceNote)).label, '附带团队说明');
       expect(tester.widget<TeamNoticeCard>(find.byType(TeamNoticeCard)).title, '团队交接包');
 
-      // 切到「团队动态」→「团队通知」分組：只有「团队通知」卡片，沒有統籌的回覆。
+      // 切到「团队动态」只看團隊通知：只有「团队通知」卡片，沒有統籌的回覆。
       await tester.tap(find.text('团队动态'));
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
-      await tester.tap(find.byKey(const ValueKey('team-dynamic-group:notices')));
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await _openNotices(tester);
       expect(find.textContaining('已收到前端进度', findRichText: true), findsNothing);
       expect(tester.widgetList<TeamNoticeCard>(find.byType(TeamNoticeCard)).any((c) => c.title == '团队通知'), isTrue);
 
@@ -993,15 +1015,12 @@ void main() {
       expect(find.textContaining(draftPrompt, findRichText: true), findsOneWidget);
       expect(tester.widgetList<TeamNoticeCard>(find.byType(TeamNoticeCard)).any((c) => c.title == '团队交接包'), isFalse);
 
-      // 切到「团队动态」→「团队通知」分組：派工與通知本身，沒有統籌的回覆與你中途插入的訊息。
+      // 切到「团队动态」只看團隊通知：派工與通知本身，沒有統籌的回覆與你中途插入的訊息。
       await tester.tap(find.text('团队动态'));
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
-      await tester.tap(find.byKey(const ValueKey('team-dynamic-group:notices')));
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await _openNotices(tester);
       expect(find.textContaining('[团队任务 T99] 内部测试派工', findRichText: true), findsOneWidget);
       expect(find.textContaining('已收到内部测试派工', findRichText: true), findsNothing);
       expect(find.textContaining('中途补充：先合并这一项', findRichText: true), findsNothing);

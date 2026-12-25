@@ -28,7 +28,7 @@ import 'package:tap_code/pages/team/team_member_options.dart' show clearTeamMode
 import 'package:tap_code/pages/team/team_member_progress.dart' show TeamMemberProgressInline;
 import 'package:tap_code/pages/team/team_member_status.dart' show TeamMemberStatusInline;
 import 'package:tap_code/pages/team/team_ops.dart' show TeamOps;
-import 'package:tap_code/pages/team/team_work_card.dart' show teamWorkLogText;
+import 'package:tap_code/pages/team/team_chat.dart' show teamWorkLogText;
 import 'package:tap_code/pages/team/team_page.dart';
 import 'package:tap_code/pages/team/team_tap.dart' show TeamTap;
 import 'package:tap_code/pages/team/team_role_prompt.dart';

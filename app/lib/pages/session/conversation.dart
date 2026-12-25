@@ -123,7 +123,13 @@ typedef _Unit = ({String key, int start, int end, WorkFold? fold, bool open, Ite
 /// 的一項還早、前面還有更早的紀錄沒讀進來時先不放（讀到那裡再放），沒有更早的紀錄時放在最上面。[key] 要穩定（清單照它找回
 /// 位置：卡片展開、打到一半的字跟著它走）。
 class ChatInsert {
-  const ChatInsert({required this.key, required this.at, required this.builder, this.showWhenEmpty = false});
+  const ChatInsert({
+    required this.key,
+    required this.at,
+    required this.builder,
+    this.showWhenEmpty = false,
+    this.gap = 0,
+  });
 
   final String key;
 
@@ -133,6 +139,9 @@ class ChatInsert {
 
   /// 對話尚無任何逐字稿事件時是否仍於空狀態引導下方呈現（僅用於不依賴逐字稿的系統卡片，如記憶體保護）。
   final bool showWhenEmpty;
+
+  /// 跟上一項的距離比一般的間距多多少（CSS 像素；負的是靠近，同一位接著說的下一則用）。
+  final double gap;
 }
 
 /// 你的一則訊息怎麼畫（[Conversation.userItem]）：[text] 換掉泡泡裡的字、[above]／[below] 放在泡泡上面／下面（靠右），
@@ -1976,6 +1985,7 @@ class _ConversationState extends State<Conversation> {
                 minScrollOffset: 48,
                 controller: _anchor,
                 onCorrected: _onAnchorCorrected,
+                keepTop: widget.insertsOnly,
                 sliver: SliverPadding(
                   padding: older ? padding : padding.copyWith(top: padding.top + pull),
                   sliver: SliverList(
@@ -3117,7 +3127,7 @@ class _ConversationState extends State<Conversation> {
   /// 一個單位的上外距（CSS 像素）：每一輪從你的訊息開始，跟上一輪多隔 14（排第一的不隔，`:not(:first-child)`）；過程（步驟、
   /// 思考、「工作了 X」）上下各靠近 5；收尾列往上靠（[_turnTop]）。
   double _topMargin(_Unit unit, {bool first = false}) => unit.insert != null
-      ? 0
+      ? (first ? 0 : unit.insert!.gap)
       : switch (unit.type) {
           ItemType.user || ItemType.command => first ? 0 : 14,
           ItemType.steps || ItemType.thought => -5,

@@ -910,7 +910,7 @@ void main() {
       expect(find.byKey(const ValueKey('work-dock-collapse-button')), findsOneWidget);
       await tester.tap(find.text('团队动态').first);
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('暂无成员动态。成员的任务进展与直接消息将显示在这里。'), findsOneWidget);
+      expect(find.text('暂无团队动态。派工、回报与需要你处理的事项将显示在这里。'), findsOneWidget);
       expect(find.byKey(const ValueKey('work-dock-collapse-button')), findsOneWidget);
       expect(find.byKey(const ValueKey('work-dock-collapsed')), findsNothing);
       await tester.tap(find.text('对话').first);

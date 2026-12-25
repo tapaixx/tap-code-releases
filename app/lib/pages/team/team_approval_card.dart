@@ -51,6 +51,7 @@ class TeamApprovalCard extends StatefulWidget {
     required this.onOpenSession,
     this.fieldAddons,
     this.screenAnswerable = true,
+    this.embedded = false,
   });
 
   final TeamEvent event;
@@ -72,6 +73,10 @@ class TeamApprovalCard extends StatefulWidget {
 
   /// 這一頁能不能直接作答終端畫面審批（agy）：要帶統籌會話的輸入權，獨立的團隊頁沒有統籌會話的串流，改成進入會話處理。
   final bool screenAnswerable;
+
+  /// 放在群聊的琥珀底泡泡裡：不另畫外框、陰影與左側豎條，也不重複寫「在等你批准」與狀態標記（泡泡的標頭
+  /// 已經寫了一次）；內容與操作不變。
+  final bool embedded;
 
   @override
   State<TeamApprovalCard> createState() => _TeamApprovalCardState();
@@ -219,6 +224,22 @@ class _TeamApprovalCardState extends State<TeamApprovalCard> {
     // 對齊核心審批卡（pages/session/approval.dart）：包 ThemeProtected 阻擋 theme.css，
     // 採 panelBg 浮卡、中性細框、左側 3.5px 語意豎條（Stack + ClipRRect）與主題浮層陰影。
     final outerRadius = TapSizes.radiusLg * k;
+    if (widget.embedded) {
+      return ThemeProtected(
+        child: Semantics(
+          container: true,
+          liveRegion: true,
+          explicitChildNodes: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            spacing: 10 * k,
+            // 提問的標題就是問題本身，不另放標頭。
+            children: [if (!asking) _header(c, k, dark, accent, name, tool, summary, asking), ...children],
+          ),
+        ),
+      );
+    }
     return ThemeProtected(
       child: Semantics(
         container: true,
@@ -294,12 +315,13 @@ class _TeamApprovalCardState extends State<TeamApprovalCard> {
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: 1 * k,
             children: [
-              Text(
-                asking ? '$name 在问你' : '$name 在等你批准',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TapText.sans(12.2, height: 16.5, weight: FontWeight.w700, color: c.fg),
-              ),
+              if (!widget.embedded)
+                Text(
+                  asking ? '$name 在问你' : '$name 在等你批准',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TapText.sans(12.2, height: 16.5, weight: FontWeight.w700, color: c.fg),
+                ),
               // 摘要照原文完整換行，不省略截斷。
               if (!asking)
                 Text(
@@ -309,13 +331,14 @@ class _TeamApprovalCardState extends State<TeamApprovalCard> {
             ],
           ),
         ),
-        ExcludeSemantics(
-          child: MetricPill(
-            text: asking ? '需回答' : '待批准',
-            tone: asking ? MetricTone.brand : MetricTone.warning,
-            compact: true,
+        if (!widget.embedded)
+          ExcludeSemantics(
+            child: MetricPill(
+              text: asking ? '需回答' : '待批准',
+              tone: asking ? MetricTone.brand : MetricTone.warning,
+              compact: true,
+            ),
           ),
-        ),
       ],
     );
   }

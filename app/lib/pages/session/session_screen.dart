@@ -85,14 +85,7 @@ import '../../logic/pool.dart';
 import '../../logic/servers.dart' show isIdleDisconnected;
 import '../../logic/team.dart' show TeamSummary, teamSummaryText, teamWatchdogSupported;
 import '../../logic/team_session.dart'
-    show
-        LeaderPromptKind,
-        LeaderRounds,
-        LeaderTab,
-        TeamDynamicGroup,
-        leaderPrompt,
-        squashTeamText,
-        looksLikeTeamSystemHead;
+    show LeaderPromptKind, LeaderRounds, LeaderTab, leaderPrompt, squashTeamText, looksLikeTeamSystemHead;
 import '../../logic/preview_feedback.dart' show ComposerFeedback, devDraftKey, withFeedback;
 import '../../logic/yarn.dart' show WeaveDyes;
 import '../../plugins/composer_addons.dart';
@@ -3172,18 +3165,19 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     if (found != null && found != 'older') _revealAt(found);
   }
 
-  /// 跳到對話裡的一項（搜尋結果、右側欄「详情」「交付」）：看的是終端時先切回對話；團隊模式下那一項在另一個分頁或另一個
-  /// 動態分組／被篩選藏起時先切過去，等那一頁的對話畫好再跳（換分頁或換分組時對話整份換掉，舊的那份收不到）。
+  /// 跳到對話裡的一項（搜尋結果、右側欄「详情」「交付」）：看的是終端時先切回對話；團隊模式下那一項在另一個分頁、收在執行
+  /// 紀錄裡或被篩選藏起時先切過去、展開它，等那一頁的對話畫好再跳（換分頁或換分組時對話整份換掉，舊的那份收不到）。
   void _revealAt(String item, {String step = ''}) {
     if (_view != StageView.chat) setState(() => _view = StageView.chat);
-    void go() => _stepTarget.value = (item: item, step: step, serial: ++_stepSerial);
+    void go([String? aimed]) => _stepTarget.value = (item: aimed ?? item, step: step, serial: ++_stepSerial);
     final team = _team;
     final feed = _feed;
     final tab = team == null || feed == null ? null : team.rounds(feed.timeline.items).tabOf(item);
     if (team == null || tab == null) return go();
-    if (!team.prepareReveal(item, tab: tab)) return go();
+    final aim = team.prepareReveal(item, tab: tab);
+    if (!aim.wait) return go();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) go();
+      if (mounted) go(aim.key);
     });
   }
 
@@ -6925,10 +6919,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     // 統籌頁的團隊工作膠囊：統籌這一輪停下（不在工作、不在等子代理、不在壓縮）時，團隊還有事在進行就顯示；統籌
     // 工作中照舊是「工作中」膠囊。照「后台在跑」的條件：統籌在等你批准、回答時讓給等你的卡片；會話已結束不顯示。
     // 也要連線中：斷線時團隊的推送一起停了，膠囊會停在過時的狀態（重新連上後照最新的摘要再顯示）。
+    // 「团队动态」頂部的概況列已寫幾人正在執行：沒有批次、只寫人數的膠囊在那裡不放。
     final teamPill =
         team != null && running && online && !asking && !working && cli?.state != 'background' && !compacting
         ? team.pillState
         : null;
+    final shownTeamPill = liveInChat && teamPill?.title == null ? null : teamPill;
     // CLI 在等你：經 hook 交來的請求、提問，或只有終端提醒（啟動時的選擇畫面寫出是哪一種）。
     final approval = running ? session.approval : null;
     final startup = cliWaiting ? cli?.prompt : null;
@@ -7097,7 +7093,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         ? PetMood.asking
         : working || waitingBackgroundAgents(cli)
         ? PetMood.working
-        : onlyBackgroundShells(cli) || teamPill != null
+        : onlyBackgroundShells(cli) || shownTeamPill != null
         ? PetMood.background
         : PetMood.idle;
     // 重新連接的提示（Agent 的設定改了、CLI 更新了，這個會話還在用舊的）：忽略過的那一次不再提示。
@@ -7397,14 +7393,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                             unawaited(_annotateFile(path, uuid: uuid, cwd: cwd))
                                                       : null,
                                                   child: Conversation(
-                                                    // 團隊模式的兩個分頁各自一份對話；「团队动态」各分組亦各自維持獨立的輪次導覽與「回到最新」。
-                                                    key: team == null
-                                                        ? null
-                                                        : ValueKey(
-                                                            leaderTab == LeaderTab.team
-                                                                ? (leaderTab, team.dynamicGroup)
-                                                                : leaderTab,
-                                                          ),
+                                                    // 團隊模式的兩個分頁各自一份對話。
+                                                    key: team == null ? null : ValueKey(leaderTab),
                                                     stepTarget: _stepTarget,
                                                     feed: _feed!,
                                                     agent: session.agent,
@@ -7422,21 +7412,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                     workDockKey: team == null ? null : _sharedWorkDockKey,
                                                     // 「全部记录」找到的那一處在另一個分頁：換過去再跳。
                                                     onElsewhere: team == null ? null : _revealAt,
-                                                    // 一般會話照原本的「还没有对话」說明；「团队动态」依所選分組與「进行中与异常」開關分別提示。
+                                                    // 一般會話照原本的「还没有对话」說明；「团队动态」照正在看的篩選提示。
                                                     emptyText: team == null
                                                         ? null
                                                         : leaderTab == LeaderTab.chat
                                                         ? '尚未与统筹对话。在下方输入消息后，统筹的回复将显示在这里。'
-                                                        : switch ((team.dynamicGroup, team.dynamicActiveOnly)) {
-                                                            (TeamDynamicGroup.members, true) => '暂无进行中或异常的成员动态。',
-                                                            (TeamDynamicGroup.notices, true) => '暂无进行中或异常的团队通知。',
-                                                            (TeamDynamicGroup.all, true) => '暂无进行中或异常的团队动态。',
-                                                            (TeamDynamicGroup.members, false) =>
-                                                              '暂无成员动态。成员的任务进展与直接消息将显示在这里。',
-                                                            (TeamDynamicGroup.notices, false) =>
-                                                              '暂无团队通知。进展通知、看守告警与系统提示将显示在这里。',
-                                                            (TeamDynamicGroup.all, false) => '暂无团队动态。成员的进展与团队通知将显示在这里。',
-                                                          },
+                                                        : team.chatEmptyText,
                                                     running: running,
                                                     compacting: compacting,
                                                     reconnecting: running ? retryText(cli) : null,
@@ -7478,10 +7459,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                     // 做完了、只剩後台命令在跑：工作膠囊的位置換成「后台在跑」（網頁端 SessionView 的 shells）。
                                                     shells: onlyBackgroundShells(cli) ? cli!.tasks : null,
                                                     // 統籌停下、團隊還有事在進行：同一個位置換成團隊工作膠囊，點了打開面板的概览。
-                                                    teamPill: teamPill == null
+                                                    teamPill: shownTeamPill == null
                                                         ? null
                                                         : (maxWidth) => TeamPill(
-                                                            state: teamPill,
+                                                            state: shownTeamPill,
                                                             maxWidth: maxWidth,
                                                             hint: team!.teamWorkHint,
                                                             onTap: team.openTeamWork,
@@ -7541,18 +7522,22 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                     petStage: _petStage,
                                                     onMissing: widget.onMissing,
                                                     // 等你的卡片（網頁端畫在 `.session .dock` 裡）：「其他」「拒绝并说明」的欄位聚焦時主題的底跟著鍵盤上移。
-                                                    // 團隊模式：「对话」與「团队动态」最下方都呈現成員待處理卡片（與「团队动态」置頂提醒用同一份資料）。
-                                                    footer: _footerWith(card, team),
-                                                    // 成員卡片、直接發給成員的訊息、團隊的提示與驗證只在「团队动态」；本會話的記憶體保護系統卡片在對話時間軸中呈現。
+                                                    // 團隊模式：成員等你處理的在「对话」接在最下面；「团队动态」畫成清單裡的泡泡，這裡只放統籌自己的。
+                                                    footer: _footerWith(
+                                                      card,
+                                                      leaderTab == LeaderTab.team ? null : team,
+                                                    ),
+                                                    // 成員的往來、團隊的提示與驗證只在「团队动态」；本會話的記憶體保護系統卡片在對話時間軸中呈現。
                                                     inserts: [
                                                       if (leaderTab == LeaderTab.team && team != null)
-                                                        ...team.inserts(),
+                                                        ...team.inserts(
+                                                          moreNotices: _feed!.more,
+                                                          loadingNotices: _feed!.older,
+                                                          onOlderNotices: () => unawaited(_feed!.loadOlder()),
+                                                        ),
                                                       ..._memoryGuardInserts(running: running, canInput: canInput),
                                                     ],
-                                                    insertsOnly:
-                                                        leaderTab == LeaderTab.team &&
-                                                        team != null &&
-                                                        team.dynamicGroup == TeamDynamicGroup.members,
+                                                    insertsOnly: leaderTab == LeaderTab.team && team != null,
                                                     userItem: team != null ? team.userItem : _sessionUserItem,
                                                     promptText: team != null ? team.railText : _sessionRailText,
                                                     // 收尾列的「复制为图片」：設定記在這台裝置，圖片放進系統的剪貼簿。

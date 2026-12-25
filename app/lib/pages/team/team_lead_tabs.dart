@@ -146,7 +146,7 @@ class TeamLeadTabs extends StatelessWidget {
                 children: [
                   tabsRow,
                   Container(width: k, height: 14 * k, color: c.border),
-                  if (hasTeamFilters) lead.buildDynamicControls(context, inline: true),
+                  if (hasTeamFilters) lead.buildChatControls(context, inline: true),
                   if (hasStrip)
                     Expanded(
                       child: Align(
@@ -184,7 +184,7 @@ class TeamLeadTabs extends StatelessWidget {
                   ],
                 ),
               ),
-              lead.buildDynamicControls(context, inline: false),
+              lead.buildChatControls(context, inline: false),
             ],
           );
         }
@@ -207,7 +207,7 @@ class TeamLeadTabs extends StatelessWidget {
                 ),
               )
             else if (!wide && hasTeamFilters)
-              lead.buildDynamicControls(context, inline: false),
+              lead.buildChatControls(context, inline: false),
           ],
         );
       },

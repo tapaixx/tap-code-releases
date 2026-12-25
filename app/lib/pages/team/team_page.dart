@@ -1142,8 +1142,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
         );
       }
     }
-    // 「待处理」的數目照清單的規則算；還沒讀到時間線時先用摘要的數字。
-    final alerts = _controller.loaded
+    // 「待处理」的數目用後端算好的；舊版執行內核沒有時照清單的規則算，還沒讀到時間線時用摘要的數字。
+    final alerts = _controller.loaded && summary.stats.pendingItems == null
         ? teamPendingCount(_controller.events, taskById, summary: summary, watchdogEnabled: canWatchdog)
         : summary.alertCountFor(watchdogEnabled: canWatchdog);
     final nowMs = clock.now().millisecondsSinceEpoch;
