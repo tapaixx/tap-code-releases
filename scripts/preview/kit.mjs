@@ -769,7 +769,7 @@ export async function takeInputHere(page, view) {
 }
 
 /// 手機上側欄收著時點左上角按鈕展開側欄。
-async function ensureSidebarOpen(page, view) {
+export async function ensureSidebarOpen(page, view) {
   if (!view.mobile) return;
   if (pickMatches(await nodes(page), '设置', { role: 'button', exact: true })) return;
   const corner = (await nodes(page))

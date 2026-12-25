@@ -38,6 +38,7 @@ import '../cli/index.dart' show clis;
 import '../logic/agent_kinds.dart' show agentNameOf;
 import '../logic/automations.dart' show inbox, needsLook;
 import '../logic/compat.dart' show assessServerCompat;
+import '../logic/context_detail.dart' show contextDetailFor;
 import '../logic/dispatch.dart' show nestDispatched, treeParents;
 import '../logic/format.dart';
 import '../logic/machine.dart' show percentText;
@@ -57,6 +58,7 @@ import '../logic/pool.dart'
         poolReplicaSidebarBadge,
         poolShareSidebarBadge;
 import '../logic/team.dart';
+import '../logic/team_member_row.dart';
 import '../logic/team_session.dart'
     show
         FallbackTeamGroup,
@@ -123,6 +125,8 @@ import 'server_switch.dart'
         showServerSwitch,
         workspaceLinkLabel;
 import 'sidebar_notices.dart';
+import 'team/team_member_avatar.dart' show teamMemberColor;
+import 'team/team_member_chat_row.dart';
 import 'team/team_member_menu.dart' show fallbackTeamMemberMenuEntries, showTeamMemberContextMenu;
 import 'team/team_menu.dart' show fallbackTeamGroupMenuEntries, showTeamGroupContextMenu, teamsHeaderMenuEntries;
 import '../platform/text_input.dart';
@@ -950,6 +954,9 @@ class SidebarState extends State<Sidebar> {
   final _scroll = ScrollController();
   final _activeRows = <BuildContext>{};
 
+  /// 團隊成員列在一行與兩行之間切換時，捲動、選單開著、按著或正要點擊的當下先不變。
+  final _rowHold = RowHeightHold();
+
   /// 正在看的那一列離得遠、還沒排出來：這一格把整份清單排出來（之後照常只排看得到的附近）。
   var _revealAll = false;
 
@@ -1015,6 +1022,12 @@ class SidebarState extends State<Sidebar> {
         ..write(':')
         ..write(rowStatus(s, now, unread)?.text ?? '')
         ..write(';');
+    }
+    for (final team in widget.workspace.teams) {
+      for (final member in team.activeMembers) {
+        final at = memberLine(member, session: widget.workspace.session(member.sessionId), now: now)?.at;
+        if (at != null) buf.write('${member.sessionId}@${relativeTime(at, now)};');
+      }
     }
     if (_recentShown && _recentHistory != null) {
       for (final item in _recentHistory!) {
@@ -1085,6 +1098,7 @@ class SidebarState extends State<Sidebar> {
     _pendingPoolReplicaIds.clear();
     _poolSessionRunState = const {};
     _scroll.dispose();
+    _rowHold.dispose();
     _life.dispose();
     _clock.cancel();
     _undoTimer?.cancel();
@@ -1289,6 +1303,7 @@ class SidebarState extends State<Sidebar> {
         listenable: workspace,
         builder: (context, _) {
           _syncLocalPoolShares();
+          _rowHold.menu(_menuOpen);
           _projectPathByKey = {for (final p in workspace.projects) '${p.server ?? ''}:${p.id}': p.path};
           final allSessions = workspace.sessions;
           _trackPoolSessionTransitions(allSessions);
@@ -1722,26 +1737,43 @@ class SidebarState extends State<Sidebar> {
                       children: [
                         Positioned.fill(
                           // 捲動清單時收回滑開的列（網頁端點別的地方、捲動都收回）。
-                          child: NotificationListener<ScrollStartNotification>(
-                            onNotification: (_) {
-                              if (_swiped != null) setState(() => _swiped = null);
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: (notice) {
+                              if (notice is ScrollStartNotification) {
+                                _rowHold.scrolling(true);
+                                if (_swiped != null) setState(() => _swiped = null);
+                              } else if (notice is ScrollEndNotification) {
+                                _rowHold.scrolling(false);
+                              }
                               return false;
                             },
-                            child: CustomScrollView(
-                              controller: _scroll,
-                              // 正在看的那一列離得遠、還沒排出來時，這一格把整份清單排出來（見 _revealActive）。
-                              scrollCacheExtent: _revealAll ? const ScrollCacheExtent.pixels(1e6) : null,
-                              semanticChildCount: items.length,
-                              slivers: [
-                                // 捲過之後上面的段落長出來（「等你回应」多了一列、其他伺服器的清單到了）：看得到的那幾列留在
-                                // 原處（網頁端 `.session-nav` 靠瀏覽器的捲動錨定，見 ui/scroll_anchor.dart）。
-                                SliverScrollAnchor(
-                                  sliver: SliverPadding(
-                                    padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
-                                    sliver: SliverList(delegate: SliverChildListDelegate(items)),
-                                  ),
+                            child: MouseRegion(
+                              opaque: false,
+                              onHover: (_) => _rowHold.moved(),
+                              onExit: (_) => _rowHold.left(),
+                              child: Listener(
+                                onPointerDown: (_) => _rowHold.pressed(true),
+                                onPointerUp: (_) => _rowHold.pressed(false),
+                                onPointerCancel: (_) => _rowHold.pressed(false),
+                                // 滑鼠滾輪每一格都是立即開始、立即結束的捲動：當成滑鼠在動，停下來才算捲完。
+                                onPointerSignal: (_) => _rowHold.moved(),
+                                child: CustomScrollView(
+                                  controller: _scroll,
+                                  // 正在看的那一列離得遠、還沒排出來時，這一格把整份清單排出來（見 _revealActive）。
+                                  scrollCacheExtent: _revealAll ? const ScrollCacheExtent.pixels(1e6) : null,
+                                  semanticChildCount: items.length,
+                                  slivers: [
+                                    // 捲過之後上面的段落長出來（「等你回应」多了一列、其他伺服器的清單到了）：看得到的那幾列留在
+                                    // 原處（網頁端 `.session-nav` 靠瀏覽器的捲動錨定，見 ui/scroll_anchor.dart）。
+                                    SliverScrollAnchor(
+                                      sliver: SliverPadding(
+                                        padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
+                                        sliver: SliverList(delegate: SliverChildListDelegate(items)),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
                         ),
@@ -3609,17 +3641,25 @@ class SidebarState extends State<Sidebar> {
     );
   }
 
-  /// 側欄團隊分組共用的單一縮排成員列（操作走右鍵／長按選單，懸停不插入浮動按鈕以避免列表高度跳動）。
+  /// 側欄團隊分組共用的單一縮排成員列（操作走右鍵／長按選單，懸停不插入浮動按鈕以避免列表高度跳動）。內容見
+  /// [TeamMemberChatRow]：工作中、在等你、有未讀、目前開啟的成員寫兩行，其餘一行。
   Widget _teamMemberRow(
     TapColors c, {
     String? sessionId,
     required String semanticsLabel,
+    String? semanticsHint,
     required String agent,
+    required Color color,
     required bool dimmed,
     required Color dotColor,
     bool hollowDot = false,
     required String title,
     required bool active,
+    bool unread = false,
+    MemberLine? line,
+    bool twoLines = false,
+    String? time,
+    int? contextPercent,
     String? trailingLabel,
     bool trailingMono = false,
     required VoidCallback onTap,
@@ -3629,6 +3669,7 @@ class SidebarState extends State<Sidebar> {
     final px = _px;
     final row = _Pressable(
       label: semanticsLabel,
+      hint: semanticsHint,
       radius: TapSizes.radiusSm * px,
       background: active ? c.panelBg : null,
       border: active ? Border.all(color: c.border, width: px) : null,
@@ -3638,59 +3679,36 @@ class SidebarState extends State<Sidebar> {
       onSecondary: onSecondary,
       onHold: onHold,
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: _fine ? 0 : 30),
+        constraints: BoxConstraints(minHeight: _fine ? 0 : 34),
         child: Stack(
           alignment: Alignment.centerLeft,
           children: [
-            if (active) _activeRail(c, px, inset: 4),
+            if (active) _activeRail(c, px, inset: 6),
             Padding(
               padding: EdgeInsets.fromLTRB(
                 active ? 7 * px : 8 * px,
-                active ? 2.5 * px : 3.5 * px,
+                active ? 2 * px : 3 * px,
                 active ? 5 * px : 6 * px,
-                active ? 2.5 * px : 3.5 * px,
+                active ? 2 * px : 3 * px,
               ),
-              child: Row(
-                spacing: 6 * px,
-                children: [
-                  Opacity(
-                    opacity: dimmed ? 0.55 : 1.0,
-                    child: AgentIcon(agent, size: 14 * px),
-                  ),
-                  Container(
-                    width: 6 * px,
-                    height: 6 * px,
-                    decoration: BoxDecoration(
-                      color: hollowDot ? const Color(0x00000000) : dotColor,
-                      border: hollowDot ? Border.all(color: c.mutedFg, width: 1.2 * px) : null,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TapText.sans(
-                        11.8,
-                        height: 16.5,
-                        weight: active ? FontWeight.w600 : FontWeight.w400,
-                        color: active
-                            ? c.fg
-                            : dimmed
-                            ? c.mutedFg
-                            : c.fg2,
-                      ),
-                    ),
-                  ),
-                  if (trailingLabel != null)
-                    Text(
-                      trailingLabel,
-                      style: trailingMono
-                          ? TapText.mono(10.0, height: 14.0, color: c.mutedFg)
-                          : TapText.sans(10.0, height: 14.0, color: c.mutedFg),
-                    ),
-                ],
+              child: TeamMemberChatRow(
+                agent: agent,
+                color: color,
+                title: title,
+                dotColor: dotColor,
+                surface: active ? c.panelBg : c.sidebarBg,
+                px: px,
+                hollowDot: hollowDot,
+                dimmed: dimmed,
+                active: active,
+                unread: unread,
+                line: line,
+                twoLines: twoLines,
+                time: time,
+                contextPercent: contextPercent,
+                trailingLabel: trailingLabel,
+                trailingMono: trailingMono,
+                hold: _rowHold,
               ),
             ),
           ],
@@ -3805,9 +3823,16 @@ class SidebarState extends State<Sidebar> {
                 (session != null && widget.workspace.isSessionProjectUnavailable(session));
             final activeMember = widget.activeTeamId == null && widget.activeId == member.sessionId;
             final inVacation = isMemberInVacationGroup(member, team, canLeaderLeave: canLeaderLeave);
+            final unread = !activeMember && session != null && isUnread(session);
+            final line = memberLine(member, session: session, now: _now);
+            final contextPercent = member.isStandby
+                ? null
+                : contextDetailFor(status: member.cliStatus, sessionContextWindow: member.contextWindow)?.percent;
+            final twoLines = memberUsesTwoLines(member, session: session, active: activeMember, unread: unread);
+            final time = _memberTime(line);
             final dotColor = member.isBlocked
                 ? c.destructive
-                : member.isWaitingApproval
+                : memberWaiting(member, session)
                 ? c.warning
                 : member.isRunning
                 ? c.success
@@ -3891,12 +3916,24 @@ class SidebarState extends State<Sidebar> {
               c,
               sessionId: member.sessionId,
               semanticsLabel: '${member.displayName}，${memberStateLabel(member)}',
+              semanticsHint: [
+                if (twoLines && line != null) line.kind == MemberLineKind.waiting ? '待你处理：${line.text}' : line.text,
+                if (unread) '有新回复',
+                if (contextPercent != null) '上下文已用 $contextPercent%',
+                ?time,
+              ].join('，'),
               agent: member.agent,
+              color: teamMemberColor(this.context, member, team),
               dimmed: member.needsWake || inVacation,
               dotColor: dotColor,
               hollowDot: member.isStandby,
               title: rowTitle,
               active: activeMember,
+              unread: unread,
+              line: line,
+              twoLines: twoLines,
+              time: time,
+              contextPercent: contextPercent,
               trailingLabel: trailingLabel,
               trailingMono: member.taskCode != null,
               onTap: () {
@@ -3941,7 +3978,7 @@ class SidebarState extends State<Sidebar> {
         }
         final standbyOpen = _teamStandbyOpen.contains(team.id);
         return [
-          for (final member in prominentMembers) buildMemberRow(member),
+          for (final member in leadersFirst(prominentMembers)) buildMemberRow(member),
           if (standbyMembers.isNotEmpty) ...[
             _teamStandbyGroupRow(
               c,
@@ -4028,6 +4065,20 @@ class SidebarState extends State<Sidebar> {
     );
   }
 
+  /// 成員列第一行右邊的相對時間；沒有時間時不寫。
+  String? _memberTime(MemberLine? line) {
+    final at = line?.at;
+    return at == null || at <= 0 ? null : relativeTime(at, _now);
+  }
+
+  static bool _isFallbackLeader(Session session) => session.teamRole == 'leader' || session.teamRole == 'acting_leader';
+
+  /// 簡易團隊列的成員：統籌排在最前，其餘照原本的先後。
+  static List<Session> _fallbackMembers(FallbackTeamGroup group) => [
+    ...group.sessions.where(_isFallbackLeader),
+    ...group.sessions.where((session) => !_isFallbackLeader(session)),
+  ];
+
   /// `/teams` 尚未返回或讀取失敗時的簡易團隊群組列＋縮排成員會話列；`/teams` 到達後以相同 key 原地切換為 [_teamGroup]。
   Widget _fallbackTeamGroup(TapColors c, FallbackTeamGroup group, {int totalTeams = 1}) {
     final primary = group.primarySession;
@@ -4104,7 +4155,7 @@ class SidebarState extends State<Sidebar> {
               openFallbackMenu(Offset(rect.left + 24, rect.bottom - 2));
             },
       buildMemberRows: () => [
-        for (final session in group.sessions)
+        for (final session in _fallbackMembers(group))
           () {
             final projectRemoving = widget.workspace.isProjectRemoving(session.projectId);
             final activeMember = widget.activeTeamId == null && widget.activeId == session.id;
@@ -4126,10 +4177,13 @@ class SidebarState extends State<Sidebar> {
               sessionId: session.id,
               semanticsLabel: '$memberLabel，$stateText',
               agent: session.agent,
+              // 名冊還沒到，這裡是照名稱排的：不照這個先後取號，免得名冊一到成員就換顏色。
+              color: _isFallbackLeader(session) ? c.brand : c.mutedFg,
               dimmed: !session.running,
               dotColor: dotColor,
               title: memberLabel,
               active: activeMember,
+              time: relativeTime(lastActive(session), _now),
               trailingLabel: !session.running ? '已结束' : null,
               onTap: () {
                 if (projectRemoving) return;

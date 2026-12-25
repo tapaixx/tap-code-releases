@@ -40,6 +40,7 @@ import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/jump_button.dart';
 import '../../ui/keyboard_bar.dart' show KeyboardLift;
+import '../../ui/member_avatar.dart' show MemberColorDot;
 import '../../ui/sheet.dart';
 import '../../ui/status_popover.dart';
 import '../../ui/toast.dart';
@@ -60,6 +61,7 @@ import 'team_ops.dart';
 import 'team_sheets.dart';
 import 'team_verify.dart';
 import 'team_watchdog.dart';
+import 'team_member_avatar.dart';
 import 'team_member_status.dart';
 import 'team_tap.dart';
 
@@ -1384,7 +1386,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                                     hint: primaryOff ? '休假中' : (member.isOnVacation ? '休假' : memberStateLabel(member)),
                                     leading: Opacity(
                                       opacity: dimmed ? 0.55 : 1.0,
-                                      child: AgentIcon(member.agent, size: 15),
+                                      child: TeamMemberAvatar(member: member, team: summary, size: 18 * cssPx(context)),
                                     ),
                                     afterTitle: TeamMemberStatusInline(
                                       member: member,
@@ -1749,7 +1751,7 @@ class _TeamFilterBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
-    Widget pill(String label, TeamFeedFilter filter, {bool warn = false, String? agent}) {
+    Widget pill(String label, TeamFeedFilter filter, {bool warn = false, TeamMember? member}) {
       final selected = active == filter;
       return TeamTap(
         label: label,
@@ -1778,7 +1780,11 @@ class _TeamFilterBar extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             spacing: 5 * k,
             children: [
-              if (agent != null) AgentIcon(agent, size: 12),
+              // 14 以下放不下頭像方塊：CLI 圖示照舊，名稱前加成員色圓點。
+              if (member != null) ...[
+                AgentIcon(member.agent, size: 12),
+                MemberColorDot(size: 6 * k, color: teamMemberColor(context, member, summary)),
+              ],
               Text(
                 label,
                 style: TapText.sans(
@@ -1822,7 +1828,7 @@ class _TeamFilterBar extends StatelessWidget {
             color: c.border,
           ),
           for (final member in summary.activeMembers) ...[
-            pill(member.displayName, TeamFeedFilter.member(member.sessionId), agent: member.agent),
+            pill(member.displayName, TeamFeedFilter.member(member.sessionId), member: member),
             SizedBox(width: 6 * k),
           ],
         ],

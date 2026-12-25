@@ -14,6 +14,7 @@ import 'answered_wait.dart' show AnsweredWait;
 import 'context_detail.dart' show ContextDetail, contextDetailFor;
 import 'format.dart' show retryText;
 import 'limits.dart' show Limit, Pace, StatusRing, sessionQuotaLimits, statusRing;
+import 'member_color.dart' show memberColorIndicesOf;
 import 'transcript.dart' show CliStatus, PlanLimit, effortLabels, modelLabel;
 import 'team_pending.dart' show teamMemberSessionWaitings;
 import 'team_session.dart' show teamActiveCount;
@@ -21,14 +22,14 @@ import 'team_session.dart' show teamActiveCount;
 T? _as<T>(Object? value) => value is T ? value : null;
 int _int(Object? value) => value is num ? value.toInt() : 0;
 
-/// 成員這一輪最新一則助理回覆（後端約定：`progress: { text, at }`）。
+/// 成員的一則助理回覆與時間（後端約定：`latestReply`、`progress` 都是 `{ text, at }`）。
 class TeamMemberProgress {
   const TeamMemberProgress({required this.text, required this.at});
 
   factory TeamMemberProgress.fromJson(Map<String, dynamic> json) =>
       TeamMemberProgress(text: _as<String>(json['text']) ?? '', at: _int(json['at']));
 
-  /// 這一輪最新一則助理回覆原文（最多 2000 字，可能含 Markdown）。
+  /// 助理回覆原文，可能含 Markdown；後端會截短（`latestReply` 是前 400 字，`progress` 最多 2000 字）。
   final String text;
 
   /// 回覆時間（毫秒）。
@@ -1153,6 +1154,7 @@ class TeamMember {
     this.contextWindow,
     this.cliStatus,
     this.progress,
+    this.latestReply,
     this.activity,
     this.quota,
     this.reportsActivity = false,
@@ -1171,6 +1173,7 @@ class TeamMember {
     this.leadershipSeatArchived = false,
     this.hasEffectiveLeaderField = false,
     this.isEffectiveLeaderRaw,
+    this.colorIndex,
   });
 
   factory TeamMember.fromJson(Map<String, dynamic> json) => TeamMember(
@@ -1199,6 +1202,9 @@ class TeamMember {
     cliStatus: json['cliStatus'] is Map ? CliStatus.fromJson((json['cliStatus'] as Map).cast<String, dynamic>()) : null,
     progress: json['progress'] is Map
         ? TeamMemberProgress.fromJson((json['progress'] as Map).cast<String, dynamic>())
+        : null,
+    latestReply: json['latestReply'] is Map
+        ? TeamMemberProgress.fromJson((json['latestReply'] as Map).cast<String, dynamic>())
         : null,
     activity: json['activity'] is Map
         ? TeamMemberActivity.fromJson((json['activity'] as Map).cast<String, dynamic>())
@@ -1229,6 +1235,7 @@ class TeamMember {
     leadershipSeatArchived: json['leadershipSeatArchived'] == true,
     hasEffectiveLeaderField: json.containsKey('isEffectiveLeader'),
     isEffectiveLeaderRaw: json.containsKey('isEffectiveLeader') ? json['isEffectiveLeader'] == true : null,
+    colorIndex: json['colorIndex'] is num ? (json['colorIndex'] as num).toInt() : null,
   );
 
   final String sessionId;
@@ -1260,6 +1267,9 @@ class TeamMember {
 
   /// 這一輪最新一則助理回覆與時間（新一輪開始時清掉；舊摘要沒有時為 null）。
   final TeamMemberProgress? progress;
+
+  /// 最近一則助理回覆的開頭與時間，停下來之後仍保留；左側欄成員列的第二行用（舊後端沒有時為 null）。
+  final TeamMemberProgress? latestReply;
 
   /// 這一輪最近一次執行的命令或工具（新一輪開始或空閒時是 null）。
   final TeamMemberActivity? activity;
@@ -1315,6 +1325,9 @@ class TeamMember {
 
   /// 後端回傳的 `isEffectiveLeader` 原始布林值（舊後端未帶此欄時為 null）。
   final bool? isEffectiveLeaderRaw;
+
+  /// 固定顏色的編號（0–7；統籌席位與舊後端為 null）。取顏色用 [TeamSummary.colorIndexOf]，它會替舊後端照清單先後補號。
+  final int? colorIndex;
 
   /// 是否為原統籌席位（保留組織身分，休假代理期間仍為 true）。
   bool get isPrimaryLeader =>
@@ -1379,6 +1392,7 @@ class TeamMember {
       _sameStrings(other.args, args) &&
       _sameCliStatus(other.cliStatus, cliStatus) &&
       other.progress == progress &&
+      other.latestReply == latestReply &&
       other.activity == activity &&
       other.quota == quota &&
       other.reportsActivity == reportsActivity &&
@@ -1396,7 +1410,8 @@ class TeamMember {
       other.leadershipSeat == leadershipSeat &&
       other.leadershipSeatArchived == leadershipSeatArchived &&
       other.hasEffectiveLeaderField == hasEffectiveLeaderField &&
-      other.isEffectiveLeaderRaw == isEffectiveLeaderRaw;
+      other.isEffectiveLeaderRaw == isEffectiveLeaderRaw &&
+      other.colorIndex == colorIndex;
 
   @override
   int get hashCode => Object.hash(
@@ -1418,6 +1433,7 @@ class TeamMember {
     Object.hashAll(args),
     _cliStatusHash(cliStatus),
     progress,
+    latestReply,
     Object.hash(
       activity,
       quota,
@@ -1437,6 +1453,7 @@ class TeamMember {
       leadershipSeatArchived,
       hasEffectiveLeaderField,
       isEffectiveLeaderRaw,
+      colorIndex,
     ),
   );
 }
@@ -1799,6 +1816,14 @@ class TeamSummary {
     for (final member in members)
       if (!member.leadershipSeatArchived) member,
   ];
+
+  /// 成員固定顏色的編號；統籌席位（含已卸任的代理）是 null，固定用品牌色。舊後端沒有編號時照名冊先後補號。
+  int? colorIndexOf(String sessionId) => memberColorIndicesOf(
+    members,
+    idOf: (member) => member.sessionId,
+    isLeaderOf: (member) => member.isAnyLeadershipSeat,
+    colorIndexOf: (member) => member.colorIndex,
+  )[sessionId];
 
   /// 排除原統籌、臨時統籌與已封存歷史代理席位後的普通成員清單。
   List<TeamMember> get regularMembers => [
@@ -2655,11 +2680,7 @@ List<TeamEvent> applyApprovalResolutions(List<TeamEvent> events) {
 const maxTeamEvents = 2000;
 
 /// 併入新讀到的事件（增量讀取或往前翻的一頁）：照序號排、同一筆只留新讀到的那份，再套上審批的結果。
-List<TeamEvent> mergeTeamEvents(
-  List<TeamEvent> current,
-  List<TeamEvent> incoming, {
-  int limit = maxTeamEvents,
-}) {
+List<TeamEvent> mergeTeamEvents(List<TeamEvent> current, List<TeamEvent> incoming, {int limit = maxTeamEvents}) {
   if (incoming.isEmpty) return current;
   final pagingOlder = current.isNotEmpty && incoming.every((event) => event.seq < current.first.seq);
   final bySeq = <int, TeamEvent>{for (final event in current) event.seq: event};
