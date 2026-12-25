@@ -845,6 +845,13 @@ impl Store {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS pool_queued_pushes (
+                replica_id TEXT PRIMARY KEY,
+                commit_oid TEXT NOT NULL,
+                branch TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                error TEXT
+            );
             CREATE TABLE IF NOT EXISTS pool_owners (
                 owner_backend_id TEXT PRIMARY KEY,
                 public_key BLOB NOT NULL,

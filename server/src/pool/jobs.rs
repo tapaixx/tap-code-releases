@@ -174,6 +174,14 @@ impl Jobs {
         self.0.transfers.lock().unwrap().get(key).cloned()
     }
 
+    /// 正在做（還沒有結果）。
+    pub(super) fn running(&self, key: &str) -> bool {
+        let running = self.0.running.lock().unwrap();
+        running
+            .get(key)
+            .is_some_and(|job| job.borrow().is_none() && job.has_changed().is_ok())
+    }
+
     /// 有正在做、或剛做完還沒交出結果的工作。發問的內核每半秒問一次：做完很久都沒來拿的，是上一次留下的。
     pub(super) fn waiting(&self, key: &str) -> bool {
         const FRESH: Duration = Duration::from_secs(15);
@@ -308,6 +316,7 @@ mod tests {
         assert_eq!(body["progress"], json!({"phase":"writing","bytes":5}));
         // 正在做的不重做。
         jobs.run("clone:copy", async { panic!("不應執行") });
+        assert!(jobs.running("clone:copy"));
         go.send(()).unwrap();
         for _ in 0..2 {
             let (status, body) = jobs
@@ -317,6 +326,7 @@ mod tests {
                 .unwrap();
             assert_eq!((status, &body["id"]), (StatusCode::OK, &json!("first")));
         }
+        assert!(!jobs.running("clone:copy"));
         // 做完之後再要求就是新的一次。
         jobs.run("clone:copy", async {
             Err(PoolError::conflict("timeout", "超时"))

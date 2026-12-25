@@ -1,4 +1,4 @@
-//! 共享資料夾的通知：來源這台的寫回停下（共享封鎖）、副本這台的推送被拒絕。頁面在眼前時不送，畫面上已經看得到。
+//! 共享資料夾的通知：來源這台的寫回停下（共享封鎖）、副本這台的推送被拒絕，以及離線時記下的推送之後的結果。頁面在眼前時不送，畫面上已經看得到。
 use super::{pushes, replicas::Replica, shares};
 use crate::{
     push::{FolderRef, Message},
@@ -42,6 +42,36 @@ pub(super) fn blocked(state: &AppState, share: &str) {
         &format!("共享文件夹「{name}」已停止写回"),
         "对方推送的改动未能全部写回本机，处理后才能继续同步。",
         true,
+    );
+}
+
+/// 等來源恢復連線的推送已送出。未被接收的由 [`rejected`] 通知，結果待確認的不通知。
+pub(super) fn delivered(state: &AppState, row: &Replica, push: &pushes::Push) {
+    let (title, body, urgent) = match push.state.as_str() {
+        "synced" => (
+            format!("「{}」已自动推送", row.name),
+            format!("改动已写回「{}」。", row.server_name),
+            false,
+        ),
+        "conflict" => (
+            format!("「{}」已推送，写回已停止", row.name),
+            format!("请在「{}」处理写回冲突后继续同步。", row.server_name),
+            true,
+        ),
+        _ => return,
+    };
+    send(state, true, &row.id, &title, &body, urgent);
+}
+
+/// 等來源恢復連線的推送沒有完成，不會再自動重試。
+pub(super) fn undelivered(state: &AppState, row: &Replica, reason: &str) {
+    send(
+        state,
+        true,
+        &row.id,
+        &format!("「{}」的自动推送未完成", row.name),
+        reason,
+        false,
     );
 }
 

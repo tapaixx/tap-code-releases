@@ -567,8 +567,10 @@ pub(super) async fn remove(state: &AppState, id: &str) -> Result<(), PoolError> 
     {
         return Err(gone());
     }
-    tx.execute("DELETE FROM pool_pushes WHERE replica_id=?1", [id])
-        .map_err(PoolError::internal)?;
+    for table in ["pool_pushes", "pool_queued_pushes"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE replica_id=?1"), [id])
+            .map_err(PoolError::internal)?;
+    }
     tx.commit().map_err(PoolError::internal)?;
     drop(conn);
     if let Ok(raw_data) = shares::data_dir(&state.store) {
@@ -3593,9 +3595,29 @@ async fn send(
         return Err(PoolError::conflict("nothing", "没有可推送的改动"));
     }
     let branch = &track.branch;
+    send_ref(
+        state,
+        row,
+        data,
+        dir,
+        &format!("refs/heads/{branch}"),
+        branch,
+    )
+    .await
+}
+
+/// 把 `from`（分支或提交）推送到來源的 `branch`。
+async fn send_ref(
+    state: &AppState,
+    row: &Replica,
+    data: &Path,
+    dir: &Path,
+    from: &str,
+    branch: &str,
+) -> Result<super::pushes::Push, PoolError> {
     let mut cmd = tool(data, dir);
     cmd.args(["push", "--porcelain", "--no-verify", "origin"])
-        .arg(format!("refs/heads/{branch}:refs/heads/{branch}"));
+        .arg(format!("{from}:refs/heads/{branch}"));
     let child = cmd.spawn().map_err(PoolError::internal)?;
     let watch = super::pushes::Watch::new_child(&child);
     let result = tokio::time::timeout(crate::git::cmd::SLOW, child.wait_with_output())
@@ -3736,7 +3758,7 @@ pub(super) async fn push_preview(
     session: Option<&str>,
 ) -> Result<PushPreview, PoolError> {
     let row = get(&state.store, id)?;
-    let (data, dest) = usable(&state.store, &row, false)?;
+    let (data, dest) = usable(&state.store, &offline_usable(&row), false)?;
     let track = tracking(&data, &dest, &row)
         .await
         .ok_or_else(|| detached(&row))?;
@@ -3774,50 +3796,102 @@ pub(super) async fn push_preview(
 /// 一鍵推送（`POST /pool/replicas/{id}/push`）：有未提交的改動時先 `git add -A` 再提交，接著推送到
 /// `origin <分支>`。剛做的提交不論推送的結果都保留。[expect] 是推送前列出改動時的指紋：改動變了就不推送，
 /// 回 409 `changed` 請使用者重新確認；有尚未解決衝突的檔時一律不提交（`conflicted`）。
+/// [queue]：連不上來源時照樣提交，記下來等來源恢復連線再推送（[`deliver`]）。
 pub(super) async fn push(
     state: &Arc<AppState>,
     id: &str,
     message: Option<&str>,
     expect: Option<&str>,
-) -> Result<(Replica, bool, super::pushes::Push), PoolError> {
+    queue: bool,
+) -> Result<(Replica, bool, Pushed), PoolError> {
     let message = commit_message(state, message)?;
     let row = get(&state.store, id)?;
     let _guard = lock(&state.store, &row.id).await?;
     let mut row = get(&state.store, id)?;
-    refresh_with(state, &mut row, false).await?;
+    if let Err(err) = refresh_with(state, &mut row, false).await {
+        if !queue || row.state != "disconnected" {
+            return Err(err);
+        }
+        return enqueue(state, row, &message, expect).await;
+    }
     let (data, dest) = usable(&state.store, &row, false)?;
     let local_branch = head_branch(&data, &dest)
         .await
         .ok_or_else(|| detached(&row))?;
-    // 已知來源暫停或來源分支與本地分支不同時，先以 `/check` 確認；
-    // 本地分支不是來自來源（`origin/<本地分支>` 不存在）時照舊回 `detached`，確實是來源切換分支才回 `branch_mismatch`。
-    if row.source_paused == Some(true) || effective_source_branch(&row) != local_branch {
-        let probe = probe_source(state, &row.server_id, &row.folder_id).await?;
-        let before_probe = summary(&row);
-        apply_probe_source(&mut row, &probe);
-        info(&data, &dest, &mut row).await;
-        save(state, &row, before_probe != summary(&row))?;
-        if !branch_from_source(&data, &dest, &row, &local_branch).await {
-            return Err(detached(&row));
+    source_on_branch(state, &mut row, &data, &dest, &local_branch).await?;
+    let committed = check_changes(&data, &dest, &row, expect).await?;
+    let result = async {
+        if committed {
+            commit_all(state, &data, &dest, &message).await?;
         }
-        if row.source_paused == Some(true) {
-            return Err(source_paused_error(&row));
-        }
-        let src_branch = effective_source_branch(&row);
-        if src_branch != local_branch {
-            return Err(PoolError::conflict(
-                frame::codes::BRANCH_MISMATCH,
-                format!(
-                    "「{}」当前在 {}，请先在「{}」切换回 {}",
-                    row.server_name, src_branch, row.server_name, local_branch
-                ),
-            ));
-        }
+        send(state, &row, &data, &dest).await
     }
-    tracking(&data, &dest, &row)
+    .await;
+    // 副本的分支與提交照實更新（提交保留，推送被拒時 `local.ahead` 會反映出來）。
+    let before = summary(&row);
+    info(&data, &dest, &mut row).await;
+    let mut changed = before != summary(&row);
+    if result.is_ok() {
+        // 這次推送已包含先前記下的提交。
+        changed |= super::queued::clear(&state.store, &row.id)?;
+    }
+    save(state, &row, changed)?;
+    Ok((row, committed, Pushed::Sent(Box::new(result?))))
+}
+
+/// 「推送」的結果：已送出（寫回的結果在紀錄裡），或記下等來源恢復連線。
+pub(super) enum Pushed {
+    Sent(Box<super::pushes::Push>),
+    Queued(super::queued::Queued),
+}
+
+/// 已知來源暫停或來源分支與 `branch` 不同時，先以 `/check` 確認；`branch` 不是來自來源（`origin/<branch>` 不存在）時回
+/// `detached`，確實是來源切換分支才回 `branch_mismatch`。
+async fn source_on_branch(
+    state: &Arc<AppState>,
+    row: &mut Replica,
+    data: &Path,
+    dest: &Path,
+    branch: &str,
+) -> Result<(), PoolError> {
+    if row.source_paused != Some(true) && effective_source_branch(row) == branch {
+        return Ok(());
+    }
+    let probe = probe_source(state, &row.server_id, &row.folder_id).await?;
+    let before_probe = summary(row);
+    apply_probe_source(row, &probe);
+    info(data, dest, row).await;
+    save(state, row, before_probe != summary(row))?;
+    if !branch_from_source(data, dest, row, branch).await {
+        return Err(detached(row));
+    }
+    if row.source_paused == Some(true) {
+        return Err(source_paused_error(row));
+    }
+    let src_branch = effective_source_branch(row);
+    if src_branch != branch {
+        return Err(PoolError::conflict(
+            frame::codes::BRANCH_MISMATCH,
+            format!(
+                "「{}」当前在 {}，请先在「{}」切换回 {}",
+                row.server_name, src_branch, row.server_name, branch
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// 推送前核對工作目錄；回傳有沒有要提交的改動。
+async fn check_changes(
+    data: &Path,
+    dest: &Path,
+    row: &Replica,
+    expect: Option<&str>,
+) -> Result<bool, PoolError> {
+    tracking(data, dest, row)
         .await
-        .ok_or_else(|| detached(&row))?;
-    let changes = changes(&data, &dest).await.ok_or_else(unreadable)?;
+        .ok_or_else(|| detached(row))?;
+    let changes = changes(data, dest).await.ok_or_else(unreadable)?;
     if changes.count("conflicted") > 0 {
         return Err(PoolError::conflict(
             "conflicted",
@@ -3830,21 +3904,122 @@ pub(super) async fn push(
             "要提交的改动在确认后有变化，请重新确认后再推送",
         ));
     }
-    let dirty = status(&data, &dest).await.ok_or_else(unreadable)?.dirty;
-    let committed = dirty > 0;
+    Ok(status(data, dest).await.ok_or_else(unreadable)?.dirty > 0)
+}
+
+/// 只動本地的步驟（列出改動、提交）連不上來源時照樣能做；其他狀態照舊檢查。
+fn offline_usable(row: &Replica) -> Replica {
+    let mut row = row.clone();
+    if row.state == "disconnected" {
+        row.state = "ready".into();
+    }
+    row
+}
+
+/// 連不上來源時的「推送」：照平常提交，記下這個提交。來源的分支與暫停要等連上才核對。
+async fn enqueue(
+    state: &Arc<AppState>,
+    mut row: Replica,
+    message: &str,
+    expect: Option<&str>,
+) -> Result<(Replica, bool, Pushed), PoolError> {
+    let (data, dest) = usable(&state.store, &offline_usable(&row), false)?;
+    let committed = check_changes(&data, &dest, &row, expect).await?;
+    if committed {
+        commit_all(state, &data, &dest, message).await?;
+    }
+    let track = tracking(&data, &dest, &row)
+        .await
+        .ok_or_else(|| detached(&row))?;
+    let (ahead, _) = counts(&data, &dest, &track).await.ok_or_else(unreadable)?;
+    let commit = track.local.filter(|_| ahead > 0);
+    info(&data, &dest, &mut row).await;
+    let Some(commit) = commit else {
+        save(state, &row, true)?;
+        return Err(PoolError::conflict("nothing", "没有可推送的改动"));
+    };
+    let queued = super::queued::put(&state.store, &row.id, &commit, &track.branch)?;
+    save(state, &row, true)?;
+    Ok((row, committed, Pushed::Queued(queued)))
+}
+
+/// 自動推送的背景工作的鍵；正在推送時不能取消。
+fn deliver_key(id: &str) -> String {
+    format!("push:{id}")
+}
+
+/// 取消等待中的推送，或關掉沒推成的原因；提交留在副本裡。
+pub(super) fn cancel_queued(state: &AppState, id: &str) -> Result<(), PoolError> {
+    let row = get(&state.store, id)?;
+    if state.pool_flows.jobs.running(&deliver_key(id)) {
+        return Err(PoolError::busy());
+    }
+    if super::queued::clear(&state.store, id)? {
+        state.pool_flows.replica(id, None, &row.state);
+    }
+    Ok(())
+}
+
+/// 來源恢復連線：把記下的提交推送出去，並通知結果。還是連不上、來源忙碌時留著下次再試；其他原因停下並寫明。
+async fn deliver(state: &Arc<AppState>, id: &str) -> Result<(), PoolError> {
+    use super::{notices, queued};
+    let _guard = lock(&state.store, id).await?;
+    let mut row = get(&state.store, id)?;
+    let Some(waiting) = queued::waiting(&state.store, id) else {
+        return Ok(());
+    };
     let result = async {
-        if committed {
-            commit_all(state, &data, &dest, &message).await?;
+        let (data, dest) = usable(&state.store, &row, false)?;
+        let contains = |target: String| {
+            let commit = waiting.commit.clone();
+            let mut cmd = tool(&data, &dest);
+            cmd.args(["merge-base", "--is-ancestor", &commit, &target]);
+            async move {
+                output(cmd, Duration::from_secs(5))
+                    .await
+                    .is_ok_and(|out| out.status.success())
+            }
+        };
+        let branch = &waiting.branch;
+        // CLI 或使用者已經自己推送過。
+        if contains(format!("refs/remotes/origin/{branch}")).await {
+            return Ok(None);
         }
-        send(state, &row, &data, &dest).await
+        // 提交被改寫或撤掉：使用者已經不要這一版，不替他推送。
+        if !contains(format!("refs/heads/{branch}")).await {
+            return Err(PoolError::conflict(
+                "changed",
+                "等待期间本地的提交有变化，请重新推送",
+            ));
+        }
+        source_on_branch(state, &mut row, &data, &dest, branch).await?;
+        let sent = send_ref(state, &row, &data, &dest, &waiting.commit, branch).await;
+        info(&data, &dest, &mut row).await;
+        sent.map(Some)
     }
     .await;
-    // 副本的分支與提交照實更新（提交保留，推送被拒時 `local.ahead` 會反映出來）。
-    let before = summary(&row);
-    info(&data, &dest, &mut row).await;
-    let changed = before != summary(&row);
-    save(state, &row, changed)?;
-    Ok((row, committed, result?))
+    match &result {
+        Err(err)
+            if matches!(
+                err.code,
+                "server_disconnected" | "server_unreachable" | "busy" | "confirm_required"
+            ) =>
+        {
+            return Ok(());
+        }
+        // 逾時的推送已在推送紀錄裡，之後核對結果。
+        Err(err) if err.code != "timeout" => {
+            queued::fail(&state.store, id, &err.message)?;
+            notices::undelivered(state, &row, &err.message);
+        }
+        _ => {
+            queued::clear(&state.store, id)?;
+        }
+    }
+    if let Ok(Some(push)) = &result {
+        notices::delivered(state, &row, push);
+    }
+    save(state, &row, true)
 }
 
 #[derive(Deserialize)]
@@ -5895,6 +6070,20 @@ async fn poll(state: &Arc<AppState>, fetch: bool) {
                 }
                 if inventory.is_ok() {
                     let _ = super::pushes::recheck(state, &row).await;
+                    // 這裡拿著副本的鎖：另外排，等這一輪放掉。
+                    if matches!(row.state.as_str(), "ready" | "rebuilt" | "revoked")
+                        && super::queued::waiting(&state.store, &row.id).is_some()
+                    {
+                        let (state, id) = (state.clone(), row.id.clone());
+                        state
+                            .clone()
+                            .pool_flows
+                            .jobs
+                            .run(&deliver_key(&row.id), async move {
+                                deliver(&state, &id).await?;
+                                Ok((StatusCode::OK, serde_json::Value::Null))
+                            });
+                    }
                 }
                 if fetch && row.state == "ready" && !row.needs_confirmation {
                     let _ = check_source(state, row).await;

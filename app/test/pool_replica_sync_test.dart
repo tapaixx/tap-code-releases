@@ -1012,6 +1012,60 @@ void main() {
     expect(_inPage(find.textContaining('来源已切换到')), findsNothing);
   });
 
+  testWidgets('來源離線：推送先記下並寫明，之後可取消；恢復連線後沒推成時寫明原因', (tester) async {
+    const commit = 'abcdef1234567890abcdef1234567890abcdef12';
+    Map<String, Object?> offline({int dirty = 1, int ahead = 0, Object? queued}) => {
+      ..._replica(),
+      'state': 'disconnected',
+      'head': commit,
+      'local': {'dirty': dirty, 'ahead': ahead, 'behind': 0, 'canFastForward': false},
+      'queuedPush': queued,
+    };
+    final queued = {'commit': commit, 'branch': 'main', 'createdAt': testNow, 'error': null};
+    var current = offline();
+    Object? pushed;
+    var cancels = 0;
+    final workspace = await _open(
+      tester,
+      replica: () => current,
+      handler: (method, path, body) {
+        if (path != '/pool/replicas/r-1/push') return null;
+        if (method == 'DELETE') {
+          cancels++;
+          current = offline(dirty: 0, ahead: 1);
+          return const <String, Object?>{};
+        }
+        pushed = body;
+        current = offline(dirty: 0, ahead: 1, queued: queued);
+        return {'replica': current, 'committed': true, 'push': null, 'queued': queued};
+      },
+    );
+    expect(_inPage(find.textContaining('当前未连接，会先记录')), findsOneWidget);
+    await _tap(tester, _inPage(find.text('恢复连接后推送')));
+    expect((pushed! as Map)['queue'], isTrue);
+    expect(_inPage(find.text('等待「dev-linux」恢复连接后推送')), findsOneWidget);
+    // 等待的橫幅已寫明，不另外顯示一則結果。
+    expect(find.textContaining('已记录这次推送'), findsNothing);
+    // 目前的改動都已記下：不再給推送。
+    expect(_inPage(find.text('恢复连接后推送')), findsNothing);
+    await _tap(tester, _inPage(find.text('取消推送')));
+    expect(cancels, 1);
+    expect(_inPage(find.text('等待「dev-linux」恢复连接后推送')), findsNothing);
+    expect(_inPage(find.text('恢复连接后推送')), findsOneWidget);
+
+    current = {
+      ...offline(dirty: 0, ahead: 1, queued: {...queued, 'error': '来源有新的版本'}),
+      'state': 'ready',
+    };
+    workspace.poolSpace.emit({'type': 'pool', 'replicaId': 'r-1', 'state': 'ready'});
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_inPage(find.text('自动推送未完成')), findsOneWidget);
+    expect(_inPage(find.text('来源有新的版本')), findsOneWidget);
+    await _tap(tester, _inPage(find.text('关闭')));
+    expect(cancels, 2);
+  });
+
   testWidgets('B1 副本副行顯示會話數，B2 副本詳情列出「关联会话」且點擊可直接開啟會話', (tester) async {
     Session? openedSession;
     await _open(

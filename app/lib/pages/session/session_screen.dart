@@ -857,7 +857,34 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     if (replica.isSourcePaused || replica.isUnrelated) return false;
     if (_isRelayedPoolSession ? !_canProxyRemotePool : !_poolWritable) return false;
     if (replica.local?.hasLocalChanges != true || _poolDiverged) return false;
-    return poolSyncAllowsPush(_currentPoolSync);
+    return _poolPushOffline || poolSyncAllowsPush(_currentPoolSync);
+  }
+
+  /// 連不上來源、推送會先記下：恢復連線後由執行內核送出。經中轉看的遠端會話沒有這個做法。
+  bool get _poolPushOffline {
+    final replica = _poolReplica;
+    return replica != null &&
+        _proxyServerId == null &&
+        _currentPoolSync?.kind == PoolSessionSyncKind.disconnected &&
+        poolCanQueuePush(replica);
+  }
+
+  /// 取消等待恢復連線的推送。
+  Future<void> _cancelQueuedPush() async {
+    final replica = _poolReplica;
+    if (replica == null || _poolPushing) return;
+    setState(() {
+      _poolPushing = true;
+      _poolError = null;
+    });
+    try {
+      await _activePoolApi.cancelQueuedPush(replica.id);
+    } catch (err) {
+      if (mounted) setState(() => _poolError = err is ApiError ? err.message : '$err');
+    }
+    if (!mounted) return;
+    setState(() => _poolPushing = false);
+    unawaited(_loadPoolSync(_currentSessionWorkPath, force: true));
   }
 
   /// 能一鍵切換到來源分支：來源已切換或無共同歷史、來源未暫停、可寫入或主導端可代理。
@@ -960,6 +987,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         replica.id,
         serverId: _proxyServerId,
         expect: preview?.fingerprint,
+        queue: _proxyServerId == null && replica.queuesPush,
       );
       if (!mounted) return;
       final outcome = poolPushOutcome(result, serverName: _poolServerName);
@@ -6477,6 +6505,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
               updating: _poolUpdating,
               onPush: _poolCanPush ? () => unawaited(_pushPoolReplica()) : null,
               pushing: _poolPushing,
+              pushOffline: _poolPushOffline,
+              onCancelQueued: _proxyServerId == null && _poolWritable && _poolReplica?.queuedPush != null
+                  ? () => unawaited(_cancelQueuedPush())
+                  : null,
               onSwitchBranch: _poolCanSwitch
                   ? () => unawaited(_switchPoolReplicaBranch(poolSync.switchTargetBranch!))
                   : null,
@@ -7720,6 +7752,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                         dirty: _poolReplica!.local?.dirty ?? 0,
                                         ahead: _poolReplica!.local?.ahead ?? 0,
                                         pushing: _poolPushing,
+                                        offline: _poolPushOffline,
                                         outcome: _poolPushOutcome,
                                         onPush: () => unawaited(_pushPoolReplica()),
                                         onClose: _closeUnpushedNotice,

@@ -863,6 +863,8 @@ class PoolReplica {
     this.sourcePaused,
     this.sourceState,
     this.branchFromSource,
+    this.queuedPush,
+    this.queuesPush = false,
   });
 
   factory PoolReplica.fromJson(Map<String, dynamic> json) => PoolReplica(
@@ -896,6 +898,10 @@ class PoolReplica {
     sourcePaused: json['sourcePaused'] is bool ? json['sourcePaused'] as bool : null,
     sourceState: _as<String>(json['sourceState']),
     branchFromSource: json['branchFromSource'] is bool ? json['branchFromSource'] as bool : null,
+    queuedPush: json['queuedPush'] is Map
+        ? PoolQueuedPush.fromJson((json['queuedPush'] as Map).cast<String, dynamic>())
+        : null,
+    queuesPush: json.containsKey('queuedPush'),
   );
 
   final String id;
@@ -943,6 +949,16 @@ class PoolReplica {
 
   /// 本地分支是否來自來源（後端若明確帶出時優先採用；null 時依 `local != null` 輔助判斷）。
   final bool? branchFromSource;
+
+  /// 離線時記下、等來源恢復連線再送出的推送。
+  final PoolQueuedPush? queuedPush;
+
+  /// 後端支援離線時先記下推送（照 `queuedPush` 欄位在不在判斷）。
+  final bool queuesPush;
+
+  /// 已記下的推送包含目前全部的改動：沒有新的可以再推。
+  bool get pushQueued =>
+      queuedPush != null && queuedPush!.waiting && queuedPush!.commit == head && (local?.dirty ?? 0) == 0;
 
   bool get isCloned => clonedAt != null;
   bool get isNotCloned => state == 'not_cloned';
@@ -1014,18 +1030,56 @@ class PoolUpdateResult {
 
 /// `POST /pool/replicas/{id}/push` 的結果：有未提交改動時先全部提交（[committed]），再推送回來源（[push] 與 `latestPush` 同格式）。
 class PoolPushResult {
-  const PoolPushResult({this.replica, this.committed = false, this.push});
+  const PoolPushResult({this.replica, this.committed = false, this.push, this.queued});
 
   factory PoolPushResult.fromJson(Map<String, dynamic> json) => PoolPushResult(
     replica: json['replica'] is Map ? PoolReplica.fromJson((json['replica'] as Map).cast<String, dynamic>()) : null,
     committed: json['committed'] == true,
     push: json['push'] is Map ? PoolPush.fromJson((json['push'] as Map).cast<String, dynamic>()) : null,
+    queued: json['queued'] is Map ? PoolQueuedPush.fromJson((json['queued'] as Map).cast<String, dynamic>()) : null,
   );
 
   final PoolReplica? replica;
   final bool committed;
   final PoolPush? push;
+
+  /// 連不上來源，已記下等恢復連線再送出；這時 [push] 是 null。
+  final PoolQueuedPush? queued;
 }
+
+/// 離線時記下的推送（後端 server/src/pool/queued.rs）：只送出 [commit] 為止的改動。
+class PoolQueuedPush {
+  const PoolQueuedPush({required this.commit, required this.branch, this.createdAt = 0, this.error});
+
+  factory PoolQueuedPush.fromJson(Map<String, dynamic> json) => PoolQueuedPush(
+    commit: _as<String>(json['commit']) ?? '',
+    branch: _as<String>(json['branch']) ?? '',
+    createdAt: _int(json['createdAt']) ?? 0,
+    error: _as<String>(json['error']),
+  );
+
+  final String commit;
+  final String branch;
+  final int createdAt;
+
+  /// 恢復連線後沒推成的原因，不會再自動重試；還在等時是 null。
+  final String? error;
+
+  bool get waiting => error == null;
+}
+
+/// 連不上來源時能不能先記下推送：副本已取得、有本地改動、沒有和來源分叉，而且還沒把目前的改動都記下。
+bool poolCanQueuePush(PoolReplica replica) =>
+    replica.queuesPush &&
+    replica.isCloned &&
+    !replica.isRebuilt &&
+    !replica.isRevoked &&
+    !replica.needsConfirmation &&
+    !replica.isSourcePaused &&
+    !replica.isUnrelated &&
+    !replica.pushQueued &&
+    replica.local?.hasLocalChanges == true &&
+    !poolDiverged(replica);
 
 /// `POST /pool/replicas/{id}/switch`（或 `/pool/remote/{serverId}/replicas/{replicaId}/switch`）的結果。
 class PoolSwitchResult {
@@ -1695,6 +1749,9 @@ PoolActionOutcome poolPushOutcome(PoolPushResult result, {required String server
   final push = result.push;
   final source = serverName.trim().isNotEmpty ? '「${serverName.trim()}」' : '来源';
   final raw = push?.message?.trim() ?? '';
+  if (result.queued != null) {
+    return PoolActionOutcome(tone: PoolOutcomeTone.success, text: '已记录这次推送，$source恢复连接后自动送出');
+  }
   switch (push?.state) {
     case 'synced':
       final items = push!.items != null ? '（${push.items} 项改动）' : '';
@@ -2751,13 +2808,16 @@ PoolSessionSync resolvePoolSessionSync(
     );
   }
   if (state == 'disconnected') {
+    final queued = !localOwner && replica.queuedPush?.waiting == true;
     return PoolSessionSync(
       kind: PoolSessionSyncKind.disconnected,
-      desktopLabel: '共享 · 连接已断开',
-      mobileLabel: '已断开',
-      semanticsStatus: '连接已断开',
+      desktopLabel: queued ? '共享 · 等待推送' : '共享 · 连接已断开',
+      mobileLabel: queued ? '等待推送' : '已断开',
+      semanticsStatus: queued ? '连接已断开，等待推送' : '连接已断开',
       headline: '连接已断开',
-      detail: localOwner
+      detail: queued
+          ? '已记录这次推送，与「$serverName」恢复连接后自动送出。之后的改动不会一并推送。'
+          : localOwner
           ? '与远程执行内核的反向同步通道已断开。远程副本可在离线期间独立工作，恢复连接后可继续拉取或推送。'
           : '与「$serverName」的连接已断开。仍可在此会话的本地副本中正常对话与编辑，恢复连接后再拉取或推送。',
       serverName: serverName,
@@ -2903,6 +2963,8 @@ PoolSessionSync resolvePoolSessionSync(
           ? (localOwner ? '本机目录有新改动。$poolDivergedText' : '「$serverName」上的共享文件夹有新版本。$poolDivergedText')
           : localOwner
           ? '远程副本存在 $summary，推送后才会写回本机目录。'
+          : replica.queuedPush?.error != null
+          ? '自动推送未完成：${replica.queuedPush!.error}'
           : '本地副本存在 $summary，尚未推送至「$serverName」。',
       serverName: serverName,
       latestPush: latestPush,
@@ -3355,9 +3417,10 @@ class PoolApi {
     String? serverId,
     String? message,
     String? expect,
+    bool queue = false,
   }) async {
     if (serverId == null || serverId.isEmpty) {
-      return pushReplica(replicaId, message: message, expect: expect);
+      return pushReplica(replicaId, message: message, expect: expect, queue: queue);
     }
     final text = message?.trim() ?? '';
     final json = await api.post<Map<String, dynamic>>(
@@ -3496,14 +3559,19 @@ class PoolApi {
 
   /// 推送本地改動：有未提交改動時先全部提交（[message] 留空時後端用預設說明），再推送回來源。
   /// 寫回衝突或被來源拒絕也是 200，結果在 `push.state`；409 是 `nothing`、`behind`、`detached`。
-  Future<PoolPushResult> pushReplica(String id, {String? message, String? expect}) async {
+  /// [queue]：連不上來源時先記下，恢復連線後由後端送出（[PoolReplica.queuesPush] 的後端才認得）。
+  Future<PoolPushResult> pushReplica(String id, {String? message, String? expect, bool queue = false}) async {
     final text = message?.trim() ?? '';
     final json = await api.post<Map<String, dynamic>>('/pool/replicas/${Uri.encodeComponent(id)}/push', {
       if (text.isNotEmpty) 'message': text,
       if (expect != null && expect.isNotEmpty) 'expect': expect,
+      if (queue) 'queue': true,
     }, poolPushTimeout);
     return PoolPushResult.fromJson(json);
   }
+
+  /// 取消等待恢復連線的推送，或關掉沒推成的原因；提交留在副本裡。
+  Future<void> cancelQueuedPush(String id) => api.delete<Object?>('/pool/replicas/${Uri.encodeComponent(id)}/push');
 
   /// 切換副本到來源分支（`POST /pool/replicas/{id}/switch`）；帶入發問的 [session] 以豁免該閒置會話。
   Future<PoolSwitchResult> switchReplica(String id, {required String branch, String? session}) async {

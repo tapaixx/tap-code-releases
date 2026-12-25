@@ -516,6 +516,27 @@ void main() {
       expect(disconnected.detail, contains('仍可在此会话的本地副本中'));
       expect(disconnected.detail, isNot(contains('你')));
 
+      // 離線時已記下推送：寫明等待；舊後端沒有這個欄位時不給這個做法。
+      PoolReplica offline(Map<String, dynamic> extra) => PoolReplica.fromJson({
+        'id': 'r',
+        'serverName': 'dev-linux',
+        'state': 'disconnected',
+        'clonedAt': 1,
+        'head': 'c1',
+        'sourceChanged': false,
+        'local': {'dirty': 0, 'ahead': 1, 'behind': 0, 'canFastForward': false},
+        ...extra,
+      });
+      expect(poolCanQueuePush(offline(const {})), isFalse);
+      expect(poolCanQueuePush(offline(const {'queuedPush': null})), isTrue);
+      expect(poolCanQueuePush(offline(const {'queuedPush': null, 'hasUpdate': true})), isFalse);
+      const waiting = {
+        'queuedPush': {'commit': 'c1', 'branch': 'main', 'createdAt': 1, 'error': null},
+      };
+      expect(poolCanQueuePush(offline(waiting)), isFalse);
+      expect(poolCanQueuePush(offline({...waiting, 'head': 'c2'})), isTrue);
+      expect(resolvePoolSessionSync(offline(waiting)).mobileLabel, '等待推送');
+
       final rejected = resolvePoolSessionSync(
         rReady,
         pushes: const [PoolPush(stream: 's3', replicaId: 'r1', state: 'not_received', message: '不允许符号链接：evil-link')],

@@ -461,14 +461,16 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
         _replica.id,
         message: _pushMessage.text,
         expect: preview?.fingerprint,
+        queue: _replica.queuesPush,
       );
       if (!mounted) return;
       setState(() {
         if (result.replica case final replica?) _replica = replica;
         if (result.push case final push?) _pushes = [push, ..._pushes.where((p) => p.stream != push.stream)];
         _pushing = false;
-        _outcome = poolPushOutcome(result, serverName: _serverName);
-        _outcomeUntilUpdate = _outcome!.ok && !_replica.hasUpdate;
+        // 記下等來源恢復連線時，「等待…」橫幅已寫明，不再重複。
+        _outcome = result.queued == null ? poolPushOutcome(result, serverName: _serverName) : null;
+        _outcomeUntilUpdate = (_outcome?.ok ?? false) && !_replica.hasUpdate;
         _pushMessage.clear();
       });
       widget.onChanged?.call();
@@ -481,6 +483,29 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
       });
     }
     unawaited(_load(silent: true));
+  }
+
+  /// 取消等待恢復連線的推送，或關掉沒推成的原因。
+  Future<void> _cancelQueued() async {
+    if (_anyBusy || !_writable) return;
+    setState(() {
+      _pushing = true;
+      _outcome = null;
+      _actionError = null;
+    });
+    String? failed;
+    try {
+      await _poolApi().cancelQueuedPush(_replica.id);
+    } catch (err) {
+      failed = err is ApiError ? err.message : '$err';
+    }
+    await _load(silent: true);
+    if (!mounted) return;
+    setState(() {
+      _pushing = false;
+      _actionError = failed;
+    });
+    widget.onChanged?.call();
   }
 
   /// 關閉設定、打開工作目錄在這個副本裡的會話；沒有時帶著副本進入新會話首頁。
@@ -662,11 +687,13 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
       small: true,
       onPressed: canSync ? _updateReplica : null,
     );
+    // 連不上來源：先記下，恢復連線後由執行內核送出。
+    final canQueue = _writable && !_anyBusy && replica.isDisconnected && poolCanQueuePush(replica);
     Widget pushButton({required bool primary}) => TapButton(
-      label: _pushing ? '正在推送…' : '推送本地改动',
+      label: _pushing ? '正在推送…' : (canQueue ? '恢复连接后推送' : '推送本地改动'),
       primary: primary,
       small: true,
-      onPressed: canSync ? _pushReplica : null,
+      onPressed: canSync || canQueue ? _pushReplica : null,
     );
     // 到該副本的會話處理（結果的下一步、分叉時的合併）：有會話時打開，沒有時新建。
     Widget openSessionButton({bool primary = false}) => TapButton(
@@ -1080,6 +1107,20 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
             ],
           ),
 
+          if (replica.queuedPush case final queued?)
+            PoolNoticeBanner(
+              tone: queued.waiting ? MetricTone.brand : MetricTone.warning,
+              icon: queued.waiting ? TapIcon.clock : TapIcon.triangleAlert,
+              title: queued.waiting ? '等待「$serverName」恢复连接后推送' : '自动推送未完成',
+              body: queued.waiting ? '已记录提交 ${shortCommit(queued.commit)}，恢复连接后自动送出并通知结果。之后的改动不会一并推送。' : queued.error!,
+              trailing: _writable
+                  ? TapButton(
+                      label: queued.waiting ? '取消推送' : '关闭',
+                      small: true,
+                      onPressed: _anyBusy ? null : () => unawaited(_cancelQueued()),
+                    )
+                  : null,
+            ),
           // 更新或推送的結果（帶下一步），緊貼在「同步操作」上方。
           if (_writable && _outcome != null)
             _OutcomeBanner(outcome: _outcome!, next: _outcome!.needsGit && canOpenSession ? openSessionButton() : null),
@@ -1150,14 +1191,16 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
                         button: openSessionButton(primary: !hasPendingPush),
                       ),
                     ),
-                  if (pushSummary != null)
+                  if (pushSummary != null && !replica.pushQueued)
                     Padding(
                       padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
                       child: _PushBlock(
                         mobile: mobile,
-                        description: local!.dirty > 0
-                            ? '将本地改动推送回「$serverName」：$pushSummary。未提交的改动会先全部提交。'
-                            : '将本地改动推送回「$serverName」：$pushSummary。',
+                        description: [
+                          '将本地改动推送回「$serverName」：$pushSummary。',
+                          if (local!.dirty > 0) '未提交的改动会先全部提交。',
+                          if (canQueue) '当前未连接，会先记录，恢复连接后自动送出。',
+                        ].join(),
                         message: local.dirty > 0 ? _pushMessage : null,
                         button: pushButton(primary: !hasPendingPush && !updatePrimary),
                       ),

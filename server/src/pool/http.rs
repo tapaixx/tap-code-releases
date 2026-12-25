@@ -92,7 +92,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/pool/replicas/{id}/fetch", post(fetch_replica))
         .route("/pool/replicas/{id}/update", post(update_replica))
         .route("/pool/replicas/{id}/switch", post(switch_replica))
-        .route("/pool/replicas/{id}/push", post(push_replica))
+        .route(
+            "/pool/replicas/{id}/push",
+            post(push_replica).delete(cancel_push),
+        )
         .route(
             "/pool/replicas/{id}/push-preview",
             post(push_preview_replica),
@@ -760,12 +763,14 @@ async fn replica_value(
     row: super::replicas::Replica,
 ) -> Result<Value, PoolError> {
     let latest = super::pushes::latest(&state.store, &row.id)?;
+    let id = row.id.clone();
     let (local, branch_from_source) =
         super::replicas::local_and_from_source(&state.store, &row).await;
     let mut value = serde_json::to_value(row).map_err(PoolError::internal)?;
     value["latestPush"] = json!(latest);
     value["local"] = json!(local);
     value["branchFromSource"] = json!(branch_from_source);
+    value["queuedPush"] = json!(super::queued::get(&state.store, &id)?);
     Ok(value)
 }
 
@@ -1102,6 +1107,9 @@ struct PushReplica {
     /// 推送前列出改動時拿到的指紋（`push-preview` 的 `fingerprint`）；舊用戶端不帶，照舊直接推送。
     #[serde(default)]
     expect: Option<String>,
+    /// 連不上來源時記下這次推送，來源恢復連線後自動送出；舊用戶端不帶，照舊回錯誤。
+    #[serde(default)]
+    queue: bool,
 }
 
 #[cfg(any(unix, windows))]
@@ -1146,13 +1154,38 @@ async fn push_replica(
         .map_err(|_| PoolError::bad("invalid_request", "推送请求格式有误"))?
         .map(|Json(body)| body)
         .unwrap_or_default();
-    let (row, committed, push) =
-        super::replicas::push(&state, &id, body.message.as_deref(), body.expect.as_deref()).await?;
+    let (row, committed, pushed) = super::replicas::push(
+        &state,
+        &id,
+        body.message.as_deref(),
+        body.expect.as_deref(),
+        body.queue,
+    )
+    .await?;
+    let (push, queued) = match pushed {
+        super::replicas::Pushed::Sent(push) => (Some(push), None),
+        super::replicas::Pushed::Queued(queued) => (None, Some(queued)),
+    };
     Ok(Json(json!({
         "replica": replica_value(&state, row).await?,
         "committed": committed,
         "push": push,
+        "queued": queued,
     })))
+}
+
+/// 取消等待來源恢復連線的推送，或關掉沒推成的原因；提交留在副本裡。
+#[cfg(any(unix, windows))]
+async fn cancel_push(
+    State(state): State<Arc<AppState>>,
+    Extension(credential): Extension<Credential>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, PoolError> {
+    ensure_b_ready(&state)?;
+    require_replica_writable(&state, &credential, &headers, &id)?;
+    super::replicas::cancel_queued(&state, &id)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(any(unix, windows))]
@@ -1199,6 +1232,8 @@ use unsupported_transaction as update_replica;
 use unsupported_transaction as switch_replica;
 #[cfg(not(any(unix, windows)))]
 use unsupported_transaction as push_replica;
+#[cfg(not(any(unix, windows)))]
+use unsupported_transaction as cancel_push;
 #[cfg(not(any(unix, windows)))]
 use unsupported_transaction as push_preview_replica;
 #[cfg(not(any(unix, windows)))]
