@@ -456,6 +456,7 @@ pub struct TeamMemberView {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamStats {
+    pub pending_items: usize,
     pub attention_tasks: usize,
     pub verify_running: usize,
     pub verify_queued: usize,
@@ -2548,6 +2549,61 @@ pub(crate) fn member_effective_role(role: &str, is_effective_leader: bool) -> St
     }
 }
 
+/// 計算團隊摘要去重後的待處理事項數（`stats.pendingItems`）：
+/// - 每一個未處理的批准或提問各計 1（排除額度用完且無審批卡的終端等待）；
+/// - 狀態為 `blocked` 的任務與有未解除看守異常（不含 `AwaitingInstruction`）的任務按任務 ID 去重各計 1；
+///   若看守異常指向已計入的批准或提問（同一 `approvalId`，或原因是等待批准／等待回答且屬同一任務或同一成員），只計該筆批准；
+/// - 統籌無法接收待送通知時計 1（最多 1）。
+fn count_pending_items(
+    pending_approval_count: usize,
+    open_approval_ids: &HashSet<String>,
+    approval_waiting_sessions: &HashSet<String>,
+    approval_waiting_tasks: &HashSet<String>,
+    tasks: &[TeamTask],
+    attention: &HashMap<String, watchdog::Attention>,
+    leader_unavailable: bool,
+) -> usize {
+    let tasks_by_id: HashMap<&str, &TeamTask> =
+        tasks.iter().map(|task| (task.id.as_str(), task)).collect();
+    let mut actionable_tasks: HashSet<&str> = tasks
+        .iter()
+        .filter(|task| task.status == "blocked")
+        .map(|task| task.id.as_str())
+        .collect();
+
+    for att in attention.values() {
+        if att.kind == watchdog::Kind::AwaitingInstruction {
+            continue;
+        }
+        if tasks_by_id
+            .get(att.task_id.as_str())
+            .is_some_and(|task| matches!(task.status.as_str(), "done" | "cancelled"))
+        {
+            continue;
+        }
+        let same_approval_id = att
+            .approval_id
+            .as_deref()
+            .is_some_and(|id| open_approval_ids.contains(id));
+        let att_member = att.session_id.as_deref().or_else(|| {
+            tasks_by_id
+                .get(att.task_id.as_str())
+                .and_then(|task| task.assignee_session_id.as_deref())
+        });
+        let same_waiting_target = matches!(
+            att.kind,
+            watchdog::Kind::AwaitingApproval | watchdog::Kind::AwaitingAnswer
+        ) && (approval_waiting_tasks.contains(att.task_id.as_str())
+            || att_member.is_some_and(|sid| approval_waiting_sessions.contains(sid)));
+        if same_approval_id || same_waiting_target {
+            continue;
+        }
+        actionable_tasks.insert(att.task_id.as_str());
+    }
+
+    pending_approval_count + actionable_tasks.len() + usize::from(leader_unavailable)
+}
+
 fn summary_from_tasks(
     state: &AppState,
     team: TeamRecord,
@@ -2565,6 +2621,10 @@ fn summary_from_tasks(
     let mut member_views = Vec::with_capacity(members.len());
     let mut running_members = 0usize;
     let mut waiting_approvals = 0usize;
+    let mut pending_approval_count = 0usize;
+    let mut open_approval_ids: HashSet<String> = HashSet::new();
+    let mut approval_waiting_sessions: HashSet<String> = HashSet::new();
+    let mut approval_waiting_tasks: HashSet<String> = HashSet::new();
 
     for member in members.iter().cloned() {
         let effective = snapshot.leadership.is_effective(&member.session_id);
@@ -2602,7 +2662,7 @@ fn summary_from_tasks(
             (None, None) if pending => (member.agent.clone(), "standby".to_string(), None),
             (None, None) => (member.agent.clone(), "ended".to_string(), None),
         };
-        let (cli_state, pending_approvals, live_queue) = match runtime {
+        let (cli_state, open_approvals_for_member, live_queue) = match runtime {
             Some(rt) => {
                 let cli = rt
                     .cli
@@ -2610,15 +2670,36 @@ fn summary_from_tasks(
                     .unwrap()
                     .map(|(s, _)| s)
                     .unwrap_or(CliState::Unknown);
-                let (approvals, queue_len) = member_pending_counts(rt);
-                (cli, approvals, queue_len)
+                let (open_ids, queue_len) = member_open_approvals_and_queue(rt);
+                (cli, open_ids, queue_len)
             }
-            None => (CliState::Unknown, 0, 0),
+            None => (CliState::Unknown, Vec::new(), 0),
         };
+        let pending_approvals = open_approvals_for_member.len();
         let queue_length = live_queue + parked_counts.get(&member.session_id).copied().unwrap_or(0);
         let assigned_task = turn_task(&state.store, tasks, &member.session_id);
 
         let quota = quota::MemberQuota::of(&exhausted, &agent);
+        if count_member || effective {
+            if !open_approvals_for_member.is_empty() {
+                pending_approval_count += open_approvals_for_member.len();
+                open_approval_ids.extend(open_approvals_for_member);
+                approval_waiting_sessions.insert(member.session_id.clone());
+                if let Some(task) =
+                    assigned_task.filter(|t| !matches!(t.status.as_str(), "done" | "cancelled"))
+                {
+                    approval_waiting_tasks.insert(task.id.clone());
+                }
+            } else if matches!(cli_state, CliState::Waiting) && quota.is_none() {
+                pending_approval_count += 1;
+                approval_waiting_sessions.insert(member.session_id.clone());
+                if let Some(task) =
+                    assigned_task.filter(|t| !matches!(t.status.as_str(), "done" | "cancelled"))
+                {
+                    approval_waiting_tasks.insert(task.id.clone());
+                }
+            }
+        }
         if pending_approvals > 0 || matches!(cli_state, CliState::Waiting) {
             if count_member || effective {
                 waiting_approvals += pending_approvals.max(1);
@@ -2701,12 +2782,22 @@ fn summary_from_tasks(
         &team.id,
         &snapshot.leadership,
     )?;
+    let watchdog = watchdog::summary(state, &team, &snapshot.leadership, members);
+    let pending_items = count_pending_items(
+        pending_approval_count,
+        &open_approval_ids,
+        &approval_waiting_sessions,
+        &approval_waiting_tasks,
+        tasks,
+        &snapshot.attention,
+        watchdog.is_leader_unavailable(),
+    );
     Ok(TeamSummary {
         leadership: leadership::View {
             reviewable_leaders,
             ..snapshot.leadership.clone()
         },
-        watchdog: watchdog::summary(state, &team, &snapshot.leadership, members),
+        watchdog,
         watchdog_profile: team.watchdog_profile,
         id: team.id,
         name: team.name,
@@ -2721,6 +2812,7 @@ fn summary_from_tasks(
         requirements: dashboard::summary_requirements(&snapshot.requirements),
         batches: dashboard::summary_batches(&snapshot.batches),
         stats: TeamStats {
+            pending_items,
             attention_tasks: snapshot
                 .attention
                 .values()
@@ -8068,17 +8160,23 @@ pub fn poll_member_turns(state: &Arc<AppState>) -> bool {
             .unwrap_or(true)
 }
 
-/// 每把鎖只用來取一個數字。直接寫在同一個 tuple 內會拿著審批鎖等待佇列鎖。
-fn member_pending_counts(runtime: &Runtime) -> (usize, usize) {
-    let approvals = runtime
+/// 每把鎖只用來取一個數字或短清單。直接寫在同一個 tuple 內會拿著審批鎖等待佇列鎖。
+fn member_open_approvals_and_queue(runtime: &Runtime) -> (Vec<String>, usize) {
+    let open_ids = runtime
         .approvals
         .lock()
         .unwrap()
         .iter()
         .filter(|pending| pending.open())
-        .count();
+        .map(|pending| pending.id.clone())
+        .collect();
     let queue = runtime.queue.lock().unwrap().items().len();
-    (approvals, queue)
+    (open_ids, queue)
+}
+
+fn member_pending_counts(runtime: &Runtime) -> (usize, usize) {
+    let (open_ids, queue) = member_open_approvals_and_queue(runtime);
+    (open_ids.len(), queue)
 }
 
 /// 檢查單一休假成員是否已到回歸時間；若到期則銷假、記時間線並排統籌通知。
@@ -11971,6 +12069,7 @@ mod tests {
             requirements: Vec::new(),
             batches: Vec::new(),
             stats: TeamStats {
+                pending_items: 0,
                 attention_tasks: 0,
                 verify_running: 0,
                 verify_queued: 0,
@@ -14528,6 +14627,7 @@ mod tests {
             requirements: Vec::new(),
             batches: Vec::new(),
             stats: TeamStats {
+                pending_items: 0,
                 attention_tasks: 0,
                 verify_running: 0,
                 verify_queued: 0,
@@ -23806,5 +23906,287 @@ mod rules_tests {
             NoticeStep::Done
         );
         notice::clear_notice_memory(&headless.id);
+    }
+
+    #[test]
+    fn summary_pending_items_deduplicates_approvals_questions_blocked_watchdog_and_leader_unavailable(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::for_test(dir.path()));
+        struct Stop<'a>(&'a Manager);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.shutdown();
+            }
+        }
+        let _stop = Stop(&state.sessions);
+
+        let project = dir.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut record = tests::team("team-pending-items");
+        record.project_id = state
+            .store
+            .add_project("测试项目", project.to_str().unwrap())
+            .unwrap()
+            .id;
+        insert_team(&state.store, &record).unwrap();
+
+        let lead = tests::sample_member(
+            &record.id,
+            &format!("{PENDING_PREFIX}lead"),
+            "统筹",
+            "leader",
+            false,
+            0,
+        );
+        let mut m1 = tests::sample_member(
+            &record.id,
+            &format!("{PENDING_PREFIX}m1"),
+            "前端",
+            "member",
+            false,
+            1,
+        );
+        m1.agent = "shell".into();
+        let mut m2 = tests::sample_member(
+            &record.id,
+            &format!("{PENDING_PREFIX}m2"),
+            "后端",
+            "member",
+            false,
+            2,
+        );
+        m2.agent = "shell".into();
+        for m in [&lead, &m1, &m2] {
+            insert_member(&state.store, m).unwrap();
+        }
+        let (m1_sid, _) =
+            ensure_member_running(&state.sessions, &state.store, &record, &mut m1).unwrap();
+        let (m2_sid, _) =
+            ensure_member_running(&state.sessions, &state.store, &record, &mut m2).unwrap();
+        let m1_rt = running_runtime(&state.sessions, &m1_sid).unwrap();
+        let m2_rt = running_runtime(&state.sessions, &m2_sid).unwrap();
+        m1_rt.wait_shell_ready();
+        m2_rt.wait_shell_ready();
+
+        let put_task_and_attempt = |task_id: &str, code: &str, sid: &str, status: &str| {
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO team_tasks (id, team_id, code, assignee_session_id, title, status, created_at, updated_at, delivered_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1000, 1000, 1000)
+                 ON CONFLICT(id) DO UPDATE SET status = excluded.status, assignee_session_id = excluded.assignee_session_id",
+                params![task_id, record.id, code, sid, format!("任务{code}"), status],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO team_task_attempts (id, team_id, task_id, session_id, queue_id, kind, digest, queued_at, written_at, confirmed_at, write_state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'assign', 'd', 1000, 1000, 1000, 'written')",
+                params![format!("att-{task_id}"), record.id, task_id, sid, format!("q-{task_id}")],
+            )
+            .unwrap();
+        };
+
+        let set_incident = |inc_id: &str,
+                            task_id: &str,
+                            sid: &str,
+                            kind: watchdog::Kind,
+                            approval_id: Option<&str>,
+                            with_outbox: bool| {
+            let att_id = format!("att-{task_id}");
+            let data = serde_json::json!({
+                "id": inc_id,
+                "taskId": task_id,
+                "attemptId": att_id,
+                "sessionId": sid,
+                "kind": kind,
+                "since": 1500,
+                "lastProgressAt": null,
+                "evidenceLevel": "confirmed",
+                "deliveryState": "none",
+                "reason": "需要关注",
+                "actions": [],
+                "approvalId": approval_id,
+                "replyKey": null,
+            });
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO team_watchdog_incidents (id, team_id, task_id, attempt_id, kind, since, data, episode, resolved_at)
+                 VALUES (?1, ?2, ?3, ?4, 'inc', 1500, ?5, 1, NULL)",
+                params![inc_id, record.id, task_id, att_id, data.to_string()],
+            )
+            .unwrap();
+            if with_outbox {
+                conn.execute(
+                    "INSERT OR REPLACE INTO team_watchdog_outbox (incident_id, team_id, created_at, phase)
+                     VALUES (?1, ?2, 1500, 'pending')",
+                    params![inc_id, record.id],
+                )
+                .unwrap();
+            }
+        };
+
+        let clear_incidents = || {
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "DELETE FROM team_watchdog_outbox WHERE team_id = ?1",
+                [&record.id],
+            )
+            .unwrap();
+            conn.execute(
+                "DELETE FROM team_watchdog_incidents WHERE team_id = ?1",
+                [&record.id],
+            )
+            .unwrap();
+        };
+
+        // 0. 驗證失敗與 AwaitingInstruction 均不計入 pendingItems。
+        put_task_and_attempt("tk-1", "T01", &m1_sid, "running");
+        {
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO team_verify (id, team, name, tree, resource, status, finished, data)
+                 VALUES ('vf-1', ?1, '后端检查', 'tr', 'r1', 'failed', 2000, '{\"id\":\"vf-1\",\"name\":\"后端检查\",\"status\":\"failed\"}')",
+                [&record.id],
+            )
+            .unwrap();
+        }
+        set_incident(
+            "inc-await-inst",
+            "tk-1",
+            &m1_sid,
+            watchdog::Kind::AwaitingInstruction,
+            None,
+            false,
+        );
+        let s0 = build_summary(&state, record.clone()).unwrap();
+        assert_eq!(s0.stats.pending_items, 0);
+        assert_eq!(serde_json::to_value(&s0.stats).unwrap()["pendingItems"], 0);
+        clear_incidents();
+
+        // 1. 批准＋看守（同一 approvalId，或無 approvalId 但為等待批准且同一任務／同一成員）：只算 1。
+        let (ap, _rx_ap) = crate::approvals::pending_for_test(
+            "approval",
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+        );
+        let ap_id = ap.id.clone();
+        m1_rt.approvals.lock().unwrap().push(ap);
+        set_incident(
+            "inc-ap-id",
+            "tk-1",
+            &m1_sid,
+            watchdog::Kind::AwaitingApproval,
+            Some(&ap_id),
+            false,
+        );
+        let s_ap = build_summary(&state, record.clone()).unwrap();
+        assert_eq!(s_ap.stats.waiting_approvals, 1);
+        assert_eq!(s_ap.stats.attention_tasks, 1);
+        assert_eq!(s_ap.stats.pending_items, 1);
+
+        clear_incidents();
+        set_incident(
+            "inc-ap-member",
+            "tk-1",
+            &m1_sid,
+            watchdog::Kind::AwaitingApproval,
+            None,
+            false,
+        );
+        assert_eq!(
+            build_summary(&state, record.clone())
+                .unwrap()
+                .stats
+                .pending_items,
+            1
+        );
+        m1_rt.approvals.lock().unwrap().clear();
+        clear_incidents();
+
+        // 2. 提問＋看守（AskUserQuestion ＋ AwaitingAnswer）：只算 1。
+        let (q_pending, _rx_q) = crate::approvals::pending_for_test(
+            "approval",
+            json!({
+                "tool_name": "AskUserQuestion",
+                "tool_input": {
+                    "questions": [{"question": "是否继续？", "options": [{"label": "是"}]}]
+                }
+            }),
+        );
+        m1_rt.approvals.lock().unwrap().push(q_pending);
+        set_incident(
+            "inc-ans",
+            "tk-1",
+            &m1_sid,
+            watchdog::Kind::AwaitingAnswer,
+            None,
+            false,
+        );
+        let s_q = build_summary(&state, record.clone()).unwrap();
+        assert_eq!(s_q.stats.waiting_approvals, 1);
+        assert_eq!(s_q.stats.attention_tasks, 1);
+        assert_eq!(s_q.stats.pending_items, 1);
+
+        // 3. 兩件不同的事：m1 提問未答（＋看守）且 m2 任務受阻＋看守異常 → 合計為 2（不是 4）。
+        put_task_and_attempt("tk-2", "T02", &m2_sid, "blocked");
+        set_incident(
+            "inc-blk-round",
+            "tk-2",
+            &m2_sid,
+            watchdog::Kind::RoundLimit,
+            None,
+            false,
+        );
+        let s_two = build_summary(&state, record.clone()).unwrap();
+        assert_eq!(s_two.stats.waiting_approvals, 1);
+        assert_eq!(s_two.stats.blocked_tasks, 1);
+        assert_eq!(s_two.stats.attention_tasks, 2);
+        assert_eq!(s_two.stats.pending_items, 2);
+
+        // 4. 受阻＋看守（含成員自行回報受阻又另有其他看守異常）：同一任務只算 1。
+        m1_rt.approvals.lock().unwrap().clear();
+        clear_incidents();
+        set_incident(
+            "inc-self-blocked",
+            "tk-2",
+            &m2_sid,
+            watchdog::Kind::NoConclusion,
+            None,
+            false,
+        );
+        let s_blk = build_summary(&state, record.clone()).unwrap();
+        assert_eq!(s_blk.stats.blocked_tasks, 1);
+        assert_eq!(s_blk.stats.attention_tasks, 1);
+        assert_eq!(s_blk.stats.pending_items, 1);
+
+        // 5. 統籌無法接收通知（離線且有多筆待送看守通知）：統籌阻擋最多加 1。
+        clear_incidents();
+        put_task_and_attempt("tk-1", "T01", &m1_sid, "running");
+        put_task_and_attempt("tk-2", "T02", &m2_sid, "running");
+        set_incident(
+            "inc-np-1",
+            "tk-1",
+            &m1_sid,
+            watchdog::Kind::NoProgress,
+            None,
+            true,
+        );
+        set_incident(
+            "inc-np-2",
+            "tk-2",
+            &m2_sid,
+            watchdog::Kind::NoProgress,
+            None,
+            true,
+        );
+        let s_lead_off = build_summary(&state, record.clone()).unwrap();
+        assert!(s_lead_off.watchdog.is_leader_unavailable());
+        assert_eq!(s_lead_off.stats.attention_tasks, 2);
+        // 2 項任務看守異常 + 1 項統籌無法接收通知（即使有 2 筆待送通知也只計 1）= 3。
+        assert_eq!(s_lead_off.stats.pending_items, 3);
+
+        // 關閉自動通知統籌時，不算統籌無法接收通知，回到 2。
+        let mut muted = record.clone();
+        muted.notify_leader = false;
+        assert_eq!(build_summary(&state, muted).unwrap().stats.pending_items, 2);
     }
 }
