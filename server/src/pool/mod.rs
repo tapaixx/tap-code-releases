@@ -10,6 +10,8 @@ mod abandon;
 #[cfg(any(unix, windows))]
 mod branch;
 pub mod channel;
+#[cfg(any(unix, windows))]
+mod compare;
 mod execute;
 pub(crate) use execute::ArchiveConfirm;
 mod flows;

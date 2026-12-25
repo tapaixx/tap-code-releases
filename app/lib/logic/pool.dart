@@ -323,6 +323,7 @@ class PoolTxItem {
     this.reason,
     this.currentBytes,
     this.currentModifiedAt,
+    this.selectable,
   });
 
   factory PoolTxItem.fromJson(Map<String, dynamic> json) => PoolTxItem(
@@ -333,6 +334,7 @@ class PoolTxItem {
     reason: _as<String>(json['reason']),
     currentBytes: _int(json['currentBytes']),
     currentModifiedAt: _int(json['currentModifiedAt']),
+    selectable: _as<bool>(json['selectable']),
   );
 
   final String path;
@@ -344,6 +346,9 @@ class PoolTxItem {
   final String? reason;
   final int? currentBytes;
   final int? currentModifiedAt;
+
+  /// 衝突的檔能不能單獨選擇採用哪一方；null 是舊版執行內核，沒有逐檔選擇與內容對照。
+  final bool? selectable;
 
   /// 依 `before`/`after` 判斷變動類型。
   String get changeKind {
@@ -478,6 +483,7 @@ class PoolTransaction {
     this.writable = false,
     this.seen,
     this.skipped = const [],
+    this.theirs = const [],
     this.artifacts = false,
     this.artifactsPath,
     this.artifactsExpireAt,
@@ -512,6 +518,7 @@ class PoolTransaction {
     writable: json['writable'] == true,
     seen: _as<String>(json['seen']),
     skipped: _strings(json['skipped']),
+    theirs: _strings(json['theirs']),
     artifacts: json['artifacts'] == true,
     artifactsPath: _as<String>(json['artifactsPath']),
     artifactsExpireAt: _int(json['artifactsExpireAt']),
@@ -551,6 +558,9 @@ class PoolTransaction {
   final bool writable;
   final String? seen;
   final List<String> skipped;
+
+  /// 逐檔選擇時採用對方版本的檔案。
+  final List<String> theirs;
   final bool artifacts;
   final String? artifactsPath;
   final int? artifactsExpireAt;
@@ -646,7 +656,14 @@ class PoolTxPage {
 
 /// `POST /pool/shares/{id}/transactions/{tx}/resolve` 回傳內容。
 class PoolResolveResult {
-  const PoolResolveResult({required this.id, required this.state, this.resolution, this.head, this.skipped = const []});
+  const PoolResolveResult({
+    required this.id,
+    required this.state,
+    this.resolution,
+    this.head,
+    this.skipped = const [],
+    this.theirs = const [],
+  });
 
   factory PoolResolveResult.fromJson(Map<String, dynamic> json) => PoolResolveResult(
     id: _as<String>(json['id']) ?? '',
@@ -654,6 +671,7 @@ class PoolResolveResult {
     resolution: _as<String>(json['resolution']),
     head: _as<String>(json['head']),
     skipped: _strings(json['skipped']),
+    theirs: _strings(json['theirs']),
   );
 
   final String id;
@@ -661,6 +679,33 @@ class PoolResolveResult {
   final String? resolution;
   final String? head;
   final List<String> skipped;
+
+  /// 逐檔選擇時採用對方版本的檔案。
+  final List<String> theirs;
+}
+
+/// 一個衝突檔案的內容對照（`GET …/transactions/{tx}/diff`）：`-` 是本機目前的內容，`+` 是推送過來的內容。
+class PoolConflictDiff {
+  const PoolConflictDiff({required this.kind, this.text = '', this.truncated = false});
+
+  factory PoolConflictDiff.fromJson(Map<String, dynamic> json) => PoolConflictDiff(
+    kind: _as<String>(json['kind']) ?? 'text',
+    text: _as<String>(json['diff']) ?? '',
+    truncated: json['truncated'] == true,
+  );
+
+  /// `text` | `binary` | `too_large` | `same`
+  final String kind;
+  final String text;
+  final bool truncated;
+
+  /// 沒有文字可對照時的說明。
+  String? get note => switch (kind) {
+    'binary' => '二进制文件，无法显示差异。',
+    'too_large' => '文件超过 1 MB，不显示差异。',
+    'same' => '两边内容相同，仅权限不同或已手动改为一致。',
+    _ => null,
+  };
 }
 
 /// 事件連線收到的 `{type: "pool", ...}` 通知（server/src/events.rs:338-343、pool/flows.rs:17-27）。
@@ -2033,7 +2078,7 @@ String poolPushStateLabel(String state, {String? serverName, String? resolution}
     'applying' => '已收下，正在写回',
     'conflict' => '$source有待处理的写回冲突',
     'resolved' => switch (resolution) {
-      'keep_a' => '$source保留了自己的版本',
+      'keep_a' => '$source已处理冲突，有文件保留了自己的版本',
       'restore' => '$source撤销了这次推送',
       'abandoned' => '已放弃写回',
       _ => '已处理',
@@ -3296,10 +3341,24 @@ class PoolApi {
     return PoolTransaction.fromJson(json);
   }
 
-  Future<PoolResolveResult> resolveTransaction(String id, String tx, {required String action, String? seen}) async {
+  Future<PoolConflictDiff> conflictDiff(String id, String tx, String path) async {
+    final json = await api.get<Map<String, dynamic>>(
+      '/pool/shares/${Uri.encodeComponent(id)}/transactions/${Uri.encodeComponent(tx)}/diff?path=${Uri.encodeQueryComponent(path)}',
+    );
+    return PoolConflictDiff.fromJson(json);
+  }
+
+  /// [theirs]：[action] 是 `keep_a` 時，逐檔改為採用對方版本的衝突檔案。
+  Future<PoolResolveResult> resolveTransaction(
+    String id,
+    String tx, {
+    required String action,
+    String? seen,
+    List<String> theirs = const [],
+  }) async {
     final json = await api.post<Map<String, dynamic>>(
       '/pool/shares/${Uri.encodeComponent(id)}/transactions/${Uri.encodeComponent(tx)}/resolve',
-      {'action': action, if (seen != null && seen.isNotEmpty) 'seen': seen},
+      {'action': action, if (seen != null && seen.isNotEmpty) 'seen': seen, if (theirs.isNotEmpty) 'theirs': theirs},
       poolLongTimeout,
     );
     return PoolResolveResult.fromJson(json);

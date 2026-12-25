@@ -106,6 +106,9 @@ pub(super) struct Journal {
     pub resolved_head: Option<String>,
     #[serde(default)]
     pub skipped: Vec<String>,
+    /// 「保留本机的版本」時，逐個改為採用對方版本的項目。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub theirs: Vec<String>,
     #[serde(default)]
     pub completed: Vec<String>,
     pub message: Option<String>,

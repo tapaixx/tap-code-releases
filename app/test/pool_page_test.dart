@@ -709,6 +709,105 @@ void main() {
     expect(find.text('提早清除恢复文件'), findsOneWidget);
   });
 
+  testWidgets('A5 逐檔選擇：對照差異、每個衝突各選一方，混合時帶 theirs、全部採用對方時改送 apply_b', (tester) async {
+    Map<String, Object?> conflict(String path, {bool selectable = true, int at = 1000}) => {
+      'path': path,
+      'before': {'mode': 33188, 'oid': 'aaa', 'bytes': 120},
+      'after': {'mode': 33188, 'oid': 'bbb', 'bytes': 180},
+      'state': 'conflict',
+      'reason': '「dev-linux」上的文件已变化：$path，请拉取后再推送',
+      'currentBytes': 150,
+      'currentModifiedAt': at,
+      'selectable': selectable,
+    };
+    var items = [conflict('lib/a.dart'), conflict('lib/b.dart')];
+    var seen = 'seen-v1';
+    var stale = true;
+    final bodies = <Map<String, Object?>>[];
+    final compared = <String>[];
+    await _openPool(
+      tester,
+      desktop: false,
+      handler: (method, path, body) {
+        if (method == 'GET' && path == '/pool/shares') {
+          return {
+            'shares': [_shareJson(id: 's1', name: 'docs', path: '/srv/docs', state: 'blocked', blockedTx: 'tx-e')],
+            'writable': true,
+          };
+        }
+        if (method == 'GET' && path == '/pool/peers') {
+          return {
+            'peers': [_peerJson()],
+          };
+        }
+        if (method == 'GET' && path == '/pool/shares/s1/transactions/tx-e') {
+          return _txJson(id: 'tx-e', shareId: 's1', seen: seen, items: items);
+        }
+        if (method == 'GET' && path.startsWith('/pool/shares/s1/transactions/tx-e/diff?path=')) {
+          compared.add(Uri.parse(path).queryParameters['path']!);
+          return compared.length == 1
+              ? {'path': 'lib/a.dart', 'kind': 'text', 'diff': '@@ -1 +1 @@\n-本机这一行\n+推送这一行\n', 'truncated': false}
+              : {'path': 'lib/b.dart', 'kind': 'binary', 'diff': '', 'truncated': false};
+        }
+        if (method == 'POST' && path == '/pool/shares/s1/transactions/tx-e/resolve') {
+          bodies.add((body! as Map).cast<String, Object?>());
+          if (stale) {
+            // 送出前 b 又被改過：只有它要重新選擇。
+            stale = false;
+            seen = 'seen-v2';
+            items = [conflict('lib/a.dart'), conflict('lib/b.dart', at: 2000)];
+            throw const ApiError('冲突内容已变化，请重新查看', 409, {'code': 'conflict_changed', 'error': '冲突内容已变化，请重新查看'});
+          }
+          return {
+            'id': 'tx-e',
+            'state': 'resolved',
+            'resolution': 'keep_a',
+            'skipped': ['lib/b.dart'],
+            'theirs': ['lib/a.dart'],
+          };
+        }
+        return null;
+      },
+    );
+    await _tapScroll(tester, find.text('处理冲突'));
+
+    await _tapScroll(tester, find.text('查看差异').first);
+    expect(find.textContaining('本机这一行', findRichText: true), findsOneWidget);
+    expect(find.textContaining('推送这一行', findRichText: true), findsOneWidget);
+    await _tapScroll(tester, find.text('查看差异').last);
+    expect(find.text('二进制文件，无法显示差异。'), findsOneWidget);
+    expect(compared, ['lib/a.dart', 'lib/b.dart']);
+
+    // 選了一個還不能送出；兩個都採用對方就是整批採用對方的版本。
+    final theirs = find.text('采用对方');
+    await _tapScroll(tester, theirs.first);
+    expect(find.text('还有 1 个冲突文件未选择版本。'), findsOneWidget);
+    await _tapScroll(tester, find.text('确认处理并恢复同步'));
+    expect(find.text('确认按选择处理'), findsNothing);
+    await _tapScroll(tester, theirs.last);
+    await _tapScroll(tester, find.text('确认处理并恢复同步'));
+    expect(find.textContaining('2 个采用「mac-studio」的版本'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 700));
+    await _tapScroll(tester, find.text('确认按选择处理'));
+    expect(bodies.single, {'action': 'apply_b', 'seen': 'seen-v1'});
+
+    // 內容變了的那一個要重新選擇，另一個的選擇還在。
+    await _tapScroll(tester, find.text('逐个文件选择'));
+    expect(find.text('还有 1 个冲突文件未选择版本。'), findsOneWidget);
+    await _tapScroll(tester, find.text('保留本机').last);
+    await _tapScroll(tester, find.text('确认处理并恢复同步'));
+    expect(find.textContaining('1 个采用「mac-studio」的版本，1 个保留本机内容'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 700));
+    await _tapScroll(tester, find.text('确认按选择处理'));
+    expect(bodies.last, {
+      'action': 'keep_a',
+      'seen': 'seen-v2',
+      'theirs': ['lib/a.dart'],
+    });
+    expect(find.text('已采用处理方式：逐个文件选择。'), findsOneWidget);
+    expect(find.text('采用「mac-studio」版本的文件（1 项）'), findsOneWidget);
+  });
+
   testWidgets('A5 中轉唯讀模式（writable=false）隱藏處理按鈕並顯示只讀說明', (tester) async {
     await _openPool(
       tester,

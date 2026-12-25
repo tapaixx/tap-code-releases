@@ -556,7 +556,10 @@ void main() {
 
       expect(poolPushStateLabel('synced'), '已写回');
       expect(poolPushStateLabel('unknown'), '结果待确认');
-      expect(poolPushStateLabel('resolved', serverName: 'dev-linux', resolution: 'keep_a'), '「dev-linux」保留了自己的版本');
+      expect(
+        poolPushStateLabel('resolved', serverName: 'dev-linux', resolution: 'keep_a'),
+        '「dev-linux」已处理冲突，有文件保留了自己的版本',
+      );
       expect(poolPushStateLabel('resolved', serverName: 'dev-linux', resolution: 'restore'), '「dev-linux」撤销了这次推送');
 
       // A 端衝突原因：不露出自身名稱與給推送方的「请拉取后再推送」，預設保留檔名、includePath:false 只留短原因

@@ -40,6 +40,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/pool/shares/{id}/transactions/{tx}/resolve",
             post(resolve_transaction),
         )
+        .route("/pool/shares/{id}/transactions/{tx}/diff", get(diff_item))
         .route(
             "/pool/shares/{id}/transactions/{tx}/abandon",
             post(abandon_transaction),
@@ -659,6 +660,27 @@ async fn resolve_transaction(
     ))
 }
 
+/// 一個衝突檔案的內容對照；含來源目前的檔案內容，只給 A 自己的頁面。
+#[cfg(any(unix, windows))]
+async fn diff_item(
+    State(state): State<Arc<AppState>>,
+    Extension(credential): Extension<Credential>,
+    headers: HeaderMap,
+    Path((id, tx)): Path<(String, String)>,
+    query: Result<Query<super::compare::Query>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>, PoolError> {
+    ensure_pool_ready(&state)?;
+    require_writable(&state, &credential, &headers)?;
+    if !super::frame::valid_id(&id) || !super::frame::valid_id(&tx) {
+        return Err(super::resolve::not_found());
+    }
+    let Query(query) =
+        query.map_err(|_| PoolError::bad("invalid_request", "请指定要对照的文件"))?;
+    Ok(Json(
+        run_blocking(move || super::compare::diff(&state, &id, &tx, &query)).await?,
+    ))
+}
+
 #[cfg(any(unix, windows))]
 async fn abandon_transaction(
     State(state): State<Arc<AppState>>,
@@ -749,6 +771,8 @@ use unsupported_transaction as transaction;
 use unsupported_transaction as resolve_transaction;
 #[cfg(not(any(unix, windows)))]
 use unsupported_transaction as abandon_transaction;
+#[cfg(not(any(unix, windows)))]
+use unsupported_transaction as diff_item;
 #[cfg(not(any(unix, windows)))]
 use unsupported_transaction as clear_artifacts;
 #[cfg(not(any(unix, windows)))]
