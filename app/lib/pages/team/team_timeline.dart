@@ -23,8 +23,10 @@ import '../../ui/member_avatar.dart';
 import '../../ui/option_menu.dart' show ChipLook, OptionItem, OptionMenu;
 import '../../ui/title_tip.dart';
 import '../../ui/ui_scale.dart' show UiScale;
+import '../../ui/view_prefs.dart' show ViewPrefs;
 import 'team_member_avatar.dart' show TeamSeatAvatar;
 import 'team_tap.dart';
+import 'team_weave.dart';
 
 const _allMembersValue = '__all__';
 
@@ -235,24 +237,65 @@ class _TeamTimelineViewState extends State<TeamTimelineView> with SingleTickerPr
             actionLabel: effectiveMemberFilter != null ? '显示所有成员' : null,
             onAction: effectiveMemberFilter != null ? () => _selectMember(_allMembersValue) : null,
           )
-        else ...[
-          if (model.openWaits.isNotEmpty) _buildWaitingSection(context, snapshot, model.openWaits, nowMs: nowMs),
-          if (model.runningTasks.isNotEmpty)
-            _buildRunningSection(context, snapshot, model, nowMs: nowMs, tzOffsetMinutes: tzOffsetMinutes),
-          if (model.blocks.isNotEmpty)
-            _buildCompletedStreamSection(context, snapshot, model, nowMs: nowMs, tzOffsetMinutes: tzOffsetMinutes),
-          if (model.inactiveMemberCount > 0)
-            Padding(
-              key: const ValueKey('team-timeline-inactive'),
-              padding: EdgeInsets.symmetric(horizontal: 2 * k),
-              child: Text(
-                '另有 ${model.inactiveMemberCount} 名成员在此时段没有活动',
-                style: TapText.sans(11.4, color: TapTheme.colorsOf(context).mutedFg),
-              ),
+        else if (ViewPrefs.weaveOf(context))
+          TeamWeaveView(
+            key: ValueKey('team-weave:${snapshot.teamId}'),
+            snapshot: snapshot,
+            nowMs: nowMs,
+            tzOffsetMinutes: tzOffsetMinutes,
+            wide: widget.wide,
+            memberId: effectiveMemberFilter,
+            onMember: (id) => _selectMember(id ?? _allMembersValue),
+            expandedId: _expandedRunId,
+            onExpand: _toggleExpandedRun,
+            onOpenWait: widget.onOpenWait,
+            onOpenVerify: widget.onOpenVerify,
+            detail: (context, run) => _buildTaskDrawerContent(
+              context,
+              run: run,
+              snapshot: snapshot,
+              nowMs: nowMs,
+              tzOffsetMinutes: tzOffsetMinutes,
+              indentLeft: 0,
+              bare: true,
             ),
-        ],
+            fallback: (context) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12 * k,
+              children: _buildSections(context, snapshot, model!, nowMs: nowMs, tzOffsetMinutes: tzOffsetMinutes),
+            ),
+          )
+        else
+          ..._buildSections(context, snapshot, model, nowMs: nowMs, tzOffsetMinutes: tzOffsetMinutes),
       ],
     );
+  }
+
+  /// 一般的清單：在等你 → 正在進行 → 分時段的完成紀錄。
+  List<Widget> _buildSections(
+    BuildContext context,
+    TimelineSnapshot snapshot,
+    TimelineViewModel model, {
+    required int nowMs,
+    required int tzOffsetMinutes,
+  }) {
+    final k = cssPx(context);
+    return [
+      if (model.openWaits.isNotEmpty) _buildWaitingSection(context, snapshot, model.openWaits, nowMs: nowMs),
+      if (model.runningTasks.isNotEmpty)
+        _buildRunningSection(context, snapshot, model, nowMs: nowMs, tzOffsetMinutes: tzOffsetMinutes),
+      if (model.blocks.isNotEmpty)
+        _buildCompletedStreamSection(context, snapshot, model, nowMs: nowMs, tzOffsetMinutes: tzOffsetMinutes),
+      if (model.inactiveMemberCount > 0)
+        Padding(
+          key: const ValueKey('team-timeline-inactive'),
+          padding: EdgeInsets.symmetric(horizontal: 2 * k),
+          child: Text(
+            '另有 ${model.inactiveMemberCount} 名成员在此时段没有活动',
+            style: TapText.sans(11.4, color: TapTheme.colorsOf(context).mutedFg),
+          ),
+        ),
+    ];
   }
 
   Widget _buildInitialBody(BuildContext context) {
@@ -1296,6 +1339,7 @@ class _TeamTimelineViewState extends State<TeamTimelineView> with SingleTickerPr
     required int nowMs,
     required int tzOffsetMinutes,
     required double indentLeft,
+    bool bare = false,
   }) {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
@@ -1326,12 +1370,17 @@ class _TeamTimelineViewState extends State<TeamTimelineView> with SingleTickerPr
 
     return Container(
       key: ValueKey('timeline-drawer:${run.id}'),
-      padding: EdgeInsets.fromLTRB(indentLeft, 4 * k, (widget.wide ? 14 : 11) * k, 10 * k),
-      decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(color: c.border.withValues(alpha: 0.6), width: k),
-        ),
-      ),
+      // 織布頁的展開內容夾在布裡：不要框線與左右內距。
+      padding: bare
+          ? EdgeInsets.only(top: 2 * k, bottom: 12 * k)
+          : EdgeInsets.fromLTRB(indentLeft, 4 * k, (widget.wide ? 14 : 11) * k, 10 * k),
+      decoration: bare
+          ? null
+          : BoxDecoration(
+              border: Border(
+                top: BorderSide(color: c.border.withValues(alpha: 0.6), width: k),
+              ),
+            ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 8 * k,

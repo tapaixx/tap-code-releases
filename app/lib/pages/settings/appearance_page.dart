@@ -595,6 +595,19 @@ class AppearancePage extends StatelessWidget {
               ),
           ],
         ),
+        SettingAnchor(
+          ids: const {'weave'},
+          child: SettingsSection(
+            note: '选中的会话以一条细线连到对话与输入框，每一轮工作织成一段带子；团队流程「按时间」显示为布面。关闭后恢复原有样式',
+            children: [
+              SettingSwitch(
+                title: '织线',
+                value: controller.value<bool>(DraftPref.weave),
+                onChanged: (on) => controller.stage(DraftPref.weave, on),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

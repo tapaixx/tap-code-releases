@@ -44,6 +44,7 @@ import '../../logic/chat_images.dart';
 import '../../logic/composer.dart' show pillsOf, withoutRange;
 import '../../logic/paths.dart' show hasPathSeparator, lastSeparatorIndex, pathSeparator;
 import '../../logic/steer.dart' show PendingSendKind, PendingSteer;
+import '../../logic/session_weave.dart';
 import '../../logic/steps.dart';
 import '../../logic/subagents.dart';
 import '../../logic/transcript.dart';
@@ -73,6 +74,9 @@ import '../../ui/markdown.dart'
     show FindText, MarkdownImageBuilder, MarkdownView, markdownFindCount, parseMarkdown, previewPath;
 import '../../ui/markdown_plugins.dart' show markdownPlugins;
 import '../../ui/menu_focus.dart' show MenuFocus;
+import '../../ui/weave/thread_marks.dart';
+import '../../ui/weave/thread_stage.dart' show ThreadRoom;
+import '../../ui/weave/yarn_strip.dart';
 import '../../ui/no_select_tap.dart';
 import '../../ui/pet.dart' show PetPill, PetStage;
 import '../../ui/pull_up.dart';
@@ -1897,6 +1901,8 @@ class _ConversationState extends State<Conversation> {
     bool reserveSearchWhenEmpty = false,
   }) {
     final mobile = UiScale.mobileOf(context);
+    // 织线走在對話欄的左緣，內容往右讓出它的位置。
+    final thread = ThreadScope.maybeOf(context) == null ? 0.0 : ThreadRoom.of(context).gutter;
     final hasOutlinePill = mobile && widget.showTurnOutlinePill && !_findOpen && _prompts.isNotEmpty && _railTotal >= 2;
     // 搜尋圓鈕只有在有紀錄項目（_items.isNotEmpty）時才繪製：有卡片但無紀錄項目（例如手機「成员」分組）不預留 46px 頂距，
     // 純空對話畫面（reserveSearchWhenEmpty: true）則維持既有頂部留白。
@@ -1904,14 +1910,19 @@ class _ConversationState extends State<Conversation> {
     if (mobile) {
       final side = columnInset(width, ChatColumn.of(context), least: 12);
       // AI 空閒且無底部膠囊時將手機下內距從 52px 降至 16px，減少底部空白。
-      return EdgeInsets.fromLTRB(side, topButton ? 46 : 14, side, hasBottomPill ? 52 : 16);
+      return EdgeInsets.fromLTRB(side + thread, topButton ? 46 : 14, side, hasBottomPill ? 52 : 16);
     }
     final touch = UiScale.touchOf(context);
     final px = touch ? 1.0 : desktopPx;
     // 跳轉點不能因右側欄擠窄而消失；窄欄保留刻度所需的兩側留白。
     final rail = ChatColumn.of(context) != null && _prompts.isNotEmpty && _railTotal >= 2;
     final side = columnInset(width, ChatColumn.of(context), least: (rail ? 32 : 18) * px);
-    return EdgeInsets.fromLTRB(side, ((touch || _narrow(context, width)) && topButton ? 46 : 14) * px, side, 52 * px);
+    return EdgeInsets.fromLTRB(
+      side + thread,
+      ((touch || _narrow(context, width)) && topButton ? 46 : 14) * px,
+      side,
+      52 * px,
+    );
   }
 
   /// 會話區窄到對話欄會碰到右上角的搜尋圓鈕（`@container (max-width: 880px)`；選了「较宽」時是 1150）。會話區才有這個
@@ -1994,7 +2005,14 @@ class _ConversationState extends State<Conversation> {
                               padding: const EdgeInsets.only(top: 14),
                               child: ScrollSelectionScope(
                                 delegate: _quoteDelegate,
-                                child: KeyedSubtree(key: _footerKey, child: footer!),
+                                child: KeyedSubtree(
+                                  key: _footerKey,
+                                  child: ThreadMark(
+                                    part: ThreadPart.ask,
+                                    data: TapTheme.colorsOf(context).warning,
+                                    child: footer!,
+                                  ),
+                                ),
                               ),
                             ),
                           );
@@ -2255,7 +2273,10 @@ class _ConversationState extends State<Conversation> {
   }
 
   @override
-  Widget build(BuildContext context) => ChatText.fromPrefs(context, child: Builder(builder: _build));
+  Widget build(BuildContext context) => ThreadMark(
+    part: ThreadPart.chat,
+    child: ChatText.fromPrefs(context, child: Builder(builder: _build)),
+  );
 
   void _pointerEnd(int pointer) {
     _quoteDelegate.pointerEnd(pointer);
@@ -3466,6 +3487,7 @@ class _ConversationState extends State<Conversation> {
         answer: fold.end < items.length ? items[fold.end] : null,
         // 收起來時，裡面工具讀到的圖照樣顯示（圖片不摺疊）；展開後由各步驟自己顯示。
         images: unit.open ? null : _images(foldImages(inside)),
+        past: items.skip(fold.end).any((item) => item is UserItem),
         open: unit.open,
         onToggle: () => _toggle(context, () {
           if (!_openFolds.remove(fold.key)) _openFolds.add(fold.key);
@@ -4612,39 +4634,42 @@ class _UserBubbleState extends State<_UserBubble> {
                               );
                         return DefaultSelectionStyle.merge(
                           selectionColor: selection == null ? null : cssColorOf(selection, dark: part.dark),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                            // 陰影照主題（`.bubble` 的 `box-shadow: var(--bubble-shadow)`，官方是 none）。
-                            decoration: part.isEmpty
-                                ? insetBox(
-                                    BoxDecoration(
-                                      color: c.bubble,
-                                      border: Border.all(
-                                        color: mix(c.borderStrong, 0.35, c.border, space: MixSpace.oklab),
+                          child: ThreadMark(
+                            part: ThreadPart.knot,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                              // 陰影照主題（`.bubble` 的 `box-shadow: var(--bubble-shadow)`，官方是 none）。
+                              decoration: part.isEmpty
+                                  ? insetBox(
+                                      BoxDecoration(
+                                        color: c.bubble,
+                                        border: Border.all(
+                                          color: mix(c.borderStrong, 0.35, c.border, space: MixSpace.oklab),
+                                        ),
+                                        borderRadius: radius,
+                                        boxShadow: shadows.bubbleShadow.orNull,
                                       ),
-                                      borderRadius: radius,
-                                      boxShadow: shadows.bubbleShadow.orNull,
-                                    ),
-                                    shadows.bubbleInset,
-                                  )
-                                : PartSurface(
-                                    part,
-                                    color: c.bubble,
-                                    radius: radius,
-                                    shadows: shadows.bubbleShadow.orNull,
-                                    inset: shadows.bubbleInset,
-                                    current: fg,
-                                  ).decoration(context),
-                            child: _withExpandToggle(
-                              content: textWidget,
-                              overflow: long,
-                              open: widget.open,
-                              fade: fade,
-                              toggle: _Toggle(
+                                      shadows.bubbleInset,
+                                    )
+                                  : PartSurface(
+                                      part,
+                                      color: c.bubble,
+                                      radius: radius,
+                                      shadows: shadows.bubbleShadow.orNull,
+                                      inset: shadows.bubbleInset,
+                                      current: fg,
+                                    ).decoration(context),
+                              child: _withExpandToggle(
+                                content: textWidget,
+                                overflow: long,
                                 open: widget.open,
-                                color: c.bubbleLink,
-                                onTap: widget.onToggle,
-                                inline: clamped && fade != null,
+                                fade: fade,
+                                toggle: _Toggle(
+                                  open: widget.open,
+                                  color: c.bubbleLink,
+                                  onTap: widget.onToggle,
+                                  inline: clamped && fade != null,
+                                ),
                               ),
                             ),
                           ),
@@ -5133,6 +5158,7 @@ class _FoldRow extends StatelessWidget {
     required this.items,
     required this.answer,
     required this.images,
+    required this.past,
     required this.open,
     required this.onToggle,
   });
@@ -5145,6 +5171,9 @@ class _FoldRow extends StatelessWidget {
 
   /// 收起來時裡面工具讀到的圖（`.chat-fold-images`，網頁端是清單的下一項：隔清單的間距，扣掉「工作了 X」那一列的下外距 5）。
   final Widget? images;
+
+  /// 後面已經有下一句話：织线的帶子轉淡。
+  final bool past;
   final bool open;
   final VoidCallback onToggle;
 
@@ -5239,16 +5268,26 @@ class _FoldRow extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 spacing: 5,
                 children: [
+                  // 放不下幾個字時不畫：只剩一顆空的膠囊
                   if (summary.actions.isNotEmpty)
                     Flexible(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: c.surface,
-                          border: Border.all(color: c.border),
-                          borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                        ),
-                        child: Text(summary.actions, maxLines: 1, overflow: TextOverflow.ellipsis, style: numStyle),
+                      child: LayoutBuilder(
+                        builder: (context, box) => box.maxWidth < 48
+                            ? const SizedBox.shrink()
+                            : Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: c.surface,
+                                  border: Border.all(color: c.border),
+                                  borderRadius: BorderRadius.circular(TapSizes.radiusPill),
+                                ),
+                                child: Text(
+                                  summary.actions,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: numStyle,
+                                ),
+                              ),
                       ),
                     ),
                   if (summary.added > 0 || summary.removed > 0) ...[
@@ -5267,7 +5306,13 @@ class _FoldRow extends StatelessWidget {
       ],
     );
     final images = this.images;
-    if (images == null) return row;
+    final steps = [
+      if (!open && ThreadScope.maybeOf(context) != null)
+        for (final item in items)
+          if (item is StepsItem) ...item.steps,
+    ];
+    final woven = steps.length >= _Ribbon.least;
+    if (images == null && !woven) return row;
     // 清單的間距（手機版 10、電腦版 12）加上「工作了 X」那一列的下外距 −5：手機隔 5、電腦隔 7（CSS 像素），
     // 讓縮圖列高度與網頁端對齊。
     final gap = (UiScale.mobileOf(context) ? 10 : 12) - 5;
@@ -5275,10 +5320,73 @@ class _FoldRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (woven) _Ribbon(steps, past: past, onTap: onToggle),
         row,
-        SizedBox(height: gap * px),
-        images,
+        if (images != null) ...[SizedBox(height: gap * px), images],
       ],
+    );
+  }
+}
+
+/// 一輪工作織成的帶子，從線上開始往右織。點它等於點下面那一列；讀屏讀那一列就夠了。
+class _Ribbon extends StatefulWidget {
+  const _Ribbon(this.steps, {required this.onTap, this.live = false, this.past = false});
+
+  /// 至少幾步才織：一兩步的帶子只是一小塊補丁，旁邊的文字已經說完了。
+  static const least = 3;
+
+  final List<Step> steps;
+  final VoidCallback onTap;
+
+  /// 還在織：新的一步從左往右長出來。
+  final bool live;
+
+  /// 之前的輪次：顏色轉淡，指標停在上面時恢復。
+  final bool past;
+
+  @override
+  State<_Ribbon> createState() => _RibbonState();
+}
+
+class _RibbonState extends State<_Ribbon> {
+  var _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final px = cssPx(context), live = widget.live;
+    final dyes = ThreadScope.dyesOf(context);
+    if (dyes == null) return const SizedBox.shrink();
+    final thread = 2.4 * px, out = ThreadRoom.of(context).reach;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final woven = weaveRibbon(
+          stitchesOf(widget.steps, live: live),
+          dyes,
+          maxWarps: ((box.maxWidth + out) / thread).floor().clamp(12, 260),
+        );
+        final strip = TweenAnimationBuilder(
+          tween: Tween<double>(end: widget.past && !_hover ? 1 : 0),
+          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180),
+          builder: (context, fade, _) =>
+              YarnStrip(cells: woven.cells, signature: woven.signature, thread: thread, grow: live, fade: fade),
+        );
+        return Padding(
+          padding: EdgeInsets.only(bottom: 7 * px),
+          child: Transform.translate(
+            offset: Offset(-out, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ExcludeSemantics(
+                child: MouseRegion(
+                  onEnter: (_) => setState(() => _hover = true),
+                  onExit: (_) => setState(() => _hover = false),
+                  child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: widget.onTap, child: strip),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -5468,6 +5576,7 @@ class _Steps extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (steps.length >= _Ribbon.least) _Ribbon(steps, live: live, onTap: () => onToggle(!open)),
         if (open && canCollapse) _Shown(id: item.key, shown: heads, child: head) else head,
         if (open)
           Container(

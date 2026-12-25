@@ -22,6 +22,7 @@ class ViewPrefs extends InheritedWidget {
         enterSends: prefs.enterSends(touch: touch),
         keybar: prefs.keybar(touch: touch),
         mascots: prefs.mascots,
+        weave: prefs.weave,
         chatWidth: prefs.chatWidth,
         shellDock: prefs.shellDock,
       );
@@ -34,6 +35,9 @@ class ViewPrefs extends InheritedWidget {
 
   /// 像素小圖開著嗎（設定「外观」的「像素小图」；網頁端根元素的 data-mascots）。
   static bool mascotsOf(BuildContext context) => of(context).mascots;
+
+  /// 织线開著嗎（設定「外观」的「织线」）。
+  static bool weaveOf(BuildContext context) => of(context).weave;
 
   /// 提示裡的修飾鍵寫 ⌘ 嗎（網頁端照 navigator.platform 的 Mac、iPhone、iPad）。
   static bool get mac => defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;

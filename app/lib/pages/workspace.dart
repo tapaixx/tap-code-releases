@@ -89,6 +89,7 @@ import '../ui/float_portal.dart' show RouteBackScope;
 import '../ui/git_notice.dart';
 import '../ui/toast.dart';
 import '../ui/ui_scale.dart';
+import '../ui/weave/thread_marks.dart' show ThreadHome;
 import 'new_draft.dart';
 import 'new_session.dart';
 import 'settings/plugin_pages.dart' show activePageMetas;
@@ -1622,7 +1623,8 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
     return RouteBackScope(
       active: ModalRoute.of(context)?.isFirst ?? true,
       onPop: _onAndroidRootBack,
-      child: AppSurface(child: _build(context, workspace, mobile)),
+      // 织线從側欄走到對話：兩邊登記的位置放在同一處（見 ui/weave/thread_marks.dart）。
+      child: AppSurface(child: ThreadHome(child: _build(context, workspace, mobile))),
     );
   }
 

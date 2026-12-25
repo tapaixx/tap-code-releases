@@ -491,6 +491,7 @@ class SettingsController extends ChangeNotifier {
     DraftPref.enterSends => prefs.enterSends(touch: touch),
     DraftPref.keybar => prefs.keybar(touch: touch),
     DraftPref.mascots => prefs.mascots,
+    DraftPref.weave => prefs.weave,
   };
 
   /// 頁面上顯示的值。
@@ -528,6 +529,8 @@ class SettingsController extends ChangeNotifier {
         prefs.keybarValue = value as bool;
       case DraftPref.mascots:
         prefs.mascots = value as bool;
+      case DraftPref.weave:
+        prefs.weave = value as bool;
     }
   }
 

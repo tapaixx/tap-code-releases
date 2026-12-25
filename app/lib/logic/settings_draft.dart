@@ -19,6 +19,7 @@ enum DraftPref {
   enterSends,
   keybar,
   mascots,
+  weave,
 }
 
 /// 兩個值一樣（對照照內容比，網頁端照 JSON 比）。

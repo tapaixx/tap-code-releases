@@ -61,6 +61,7 @@ class ViewPrefsData {
     required this.enterSends,
     required this.keybar,
     this.mascots = true,
+    this.weave = false,
     this.chatWidth = 'full',
     this.shellDock = 'side',
   });
@@ -81,6 +82,9 @@ class ViewPrefsData {
   final bool keybar;
   final bool mascots;
 
+  /// 织线：選中的會話以一條細線連到對話與輸入卡，每輪工作織成帶子，團隊「按时间」畫成布（設定「外观」）。
+  final bool weave;
+
   /// 電腦上對話欄的寬度（readable、wide、full）與另開的終端放哪裡（side、bottom）。
   final String chatWidth;
   final String shellDock;
@@ -97,11 +101,12 @@ class ViewPrefsData {
       other.enterSends == enterSends &&
       other.keybar == keybar &&
       other.mascots == mascots &&
+      other.weave == weave &&
       other.chatWidth == chatWidth &&
       other.shellDock == shellDock;
 
   @override
-  int get hashCode => Object.hash(uiSize, chatSize, chatFont, enterSends, keybar, mascots, chatWidth, shellDock);
+  int get hashCode => Object.hash(uiSize, chatSize, chatFont, enterSends, keybar, mascots, weave, chatWidth, shellDock);
 }
 
 /// 電腦上輸入框提示裡怎麼送出（網頁端 SessionView.tsx、NewDraft.tsx 的 hint）：[mac] 是蘋果的裝置（⌘），其餘是 Ctrl。

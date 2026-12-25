@@ -112,6 +112,7 @@ import '../ui/title_tip.dart';
 import '../ui/toast.dart';
 import '../ui/ui_scale.dart';
 import '../ui/view_prefs.dart';
+import '../ui/weave/thread_marks.dart';
 import 'history_list.dart' show invalidateHistory;
 import 'selection_bar.dart';
 import 'settings/pool_authorize_sheet.dart' show showPoolAuthorizeSheet;
@@ -4257,14 +4258,25 @@ class SidebarState extends State<Sidebar> {
       : [BoxShadow(color: const Color(0x0d141413), offset: Offset(0, unit), blurRadius: 2 * unit)];
 
   /// 活躍選中列左側的 `3 * px` 陶土橘圓角指示條（以 `Stack` 繪製，避開 Flutter 單邊粗框與圓角衝突）。
-  Widget _activeRail(TapColors c, double unit, {double inset = 5}) => Positioned(
-    left: unit,
-    top: inset * unit,
-    bottom: inset * unit,
-    width: 3 * unit,
+  /// 這一層鋪滿卡片，順便登記它的位置：織線從選中的卡片走到對話（見 ui/weave/thread_stage.dart）。
+  Widget _activeRail(TapColors c, double unit, {double inset = 5}) => Positioned.fill(
     child: IgnorePointer(
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: c.brand, borderRadius: BorderRadius.circular(TapSizes.radiusPill)),
+      child: ThreadMark(
+        part: ThreadPart.row,
+        registry: ThreadHome.maybeOf(context),
+        child: Stack(
+          children: [
+            Positioned(
+              left: unit,
+              top: inset * unit,
+              bottom: inset * unit,
+              width: 3 * unit,
+              child: DecoratedBox(
+                decoration: BoxDecoration(color: c.brand, borderRadius: BorderRadius.circular(TapSizes.radiusPill)),
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );
