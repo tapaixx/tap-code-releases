@@ -1419,6 +1419,8 @@ class _OverviewButton extends StatelessWidget {
             )
           else if (numbers.length == 1)
             Text('${_round(numbers.first.limit.usedPercent)}%', style: _text(color)),
+          // 沒有額度可畫（還沒回報、用金鑰）又有會話在等你時要有本體，不然只剩角上那個點
+          if (!hasQuota && info.waiting > 0) TapIconView(TapIcon.gauge, size: 14 * px, color: color),
         ],
       ),
     );
