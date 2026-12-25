@@ -109,7 +109,10 @@ void main() {
 
     final sessionBodies = <Map<String, Object?>>[];
     final queuedTexts = <String>[];
+    final cloneCalls = <String>[];
     var failFirst = true;
+    var receiving = true;
+    var cancelled = false;
     final launchGate = Completer<void>();
 
     ws.api.extra = (method, path, body) {
@@ -155,13 +158,41 @@ void main() {
           ],
         };
       }
-      if (method == 'POST' && path == '/sessions') {
-        final map = (body! as Map).cast<String, Object?>();
-        sessionBodies.add(map);
-        if (failFirst) {
+      if (path == '/pool/replicas/rep-uncloned/clone') {
+        cloneCalls.add(method);
+        if (method == 'POST' && failFirst) {
           failFirst = false;
           throw const ApiError('无法连接「dev-linux」：网络中断', 503, {'code': 'server_unreachable'});
         }
+        if (method == 'DELETE') {
+          cancelled = true;
+          return const <String, Object?>{};
+        }
+        if (method == 'GET' && cancelled) {
+          cancelled = false;
+          throw const ApiError('已取消', 409, {'code': 'cancelled'});
+        }
+        if (method == 'POST' || receiving) {
+          return {
+            'pending': true,
+            'progress': {'phase': 'receiving', 'percent': 45, 'bytes': 13107200},
+          };
+        }
+        return {
+          'id': 'rep-uncloned',
+          'serverId': 'srv-a',
+          'folderId': 'f-1',
+          'name': 'shared-sdk',
+          'path': '/data/pool/replicas/rep-uncloned',
+          'state': 'ready',
+          'epoch': 1,
+          'clonedAt': testNow,
+          'serverName': 'dev-linux',
+        };
+      }
+      if (method == 'POST' && path == '/sessions') {
+        final map = (body! as Map).cast<String, Object?>();
+        sessionBodies.add(map);
         return {
           'id': 'sess-pool-1',
           'projectId': 'p-replica',
@@ -222,16 +253,37 @@ void main() {
     expect(text.text, '请检查接口实现');
     expect(find.text('无法连接「dev-linux」：网络中断'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
+    expect(cloneCalls, ['POST']);
+    expect(sessionBodies, isEmpty);
+
+    // 「重试」：顯示已接收的大小；取消後草稿保留，不當成錯誤，也不建會話
+    await tester.tap(find.text('重试'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('正在接收 45% · 12.5 MB'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('正在取消…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(cloneCalls, ['POST', 'POST', 'DELETE', 'GET']);
+    expect(find.text('已取消'), findsNothing);
+    expect(find.text('重试'), findsNothing);
+    expect(text.text, '请检查接口实现');
+    expect(sessionBodies, isEmpty);
+
+    // 再送一次：取得完成後建立會話並排入第一則訊息
+    await tester.tap(find.bySemanticsLabel('发送并开始会话'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(created, isNull);
+    receiving = false;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(created?.id, 'sess-pool-1');
     expect(sessionBodies, hasLength(1));
     expect(sessionBodies.first['replicaId'], 'rep-uncloned');
     expect(sessionBodies.first.containsKey('projectId'), isFalse);
     expect(sessionBodies.first.containsKey('worktree'), isFalse);
-
-    // 點擊「重试」→ 成功建立會話並排入第一則訊息
-    await tester.tap(find.text('重试'));
-    await tester.pump(const Duration(milliseconds: 200));
-
-    expect(created?.id, 'sess-pool-1');
     expect(queuedTexts, ['请检查接口实现']);
     expect(text.text, isEmpty);
     expect(launchGate.isCompleted, isFalse);

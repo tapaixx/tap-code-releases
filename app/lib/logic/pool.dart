@@ -1,6 +1,8 @@
 // 核心池 A／B 端資料模型、狀態文案、規則驗證、敏感路徑辨識與 HTTP 接口封裝。
 // 接口欄位以 main 上 server/src/pool/{http,shares,transactions,resolve,peers,snapshot,replicas,pushes,flows}.rs 為準；
 // 狀態與錯誤文案與後端共享資料夾接口對齊。
+import 'package:flutter/foundation.dart';
+
 import '../api/api.dart';
 import '../api/models.dart' show Session;
 import 'git.dart' show GitOperation, GitStatus;
@@ -27,7 +29,8 @@ const poolExcludeRuleMaxLen = 256;
 /// 較耗時的掃描、建立、寫回與重建歷史操作逾時。
 const poolLongTimeout = Duration(seconds: 60);
 
-/// 副本首次取得（git clone）與遠端池化執行最長逾時（對齊 server/src/pool/replicas.rs CLONE_TIMEOUT = 120s + 啟動緩衝）。
+/// 副本首次取得（git clone）與遠端池化執行：新版後端先回 202、之後查進度（見 [PoolTransfer]），舊版後端一次等到底（它的上限是
+/// 120 秒，加上啟動緩衝）。
 const poolCloneTimeout = Duration(seconds: 135);
 
 /// 推送本地改動回來源：先提交、再經 git push 等來源寫回，可能要幾十秒；與首次取得同級別逾時。
@@ -1214,6 +1217,94 @@ class PoolCloneResult {
   final PoolReplica replica;
   final PoolArchiveReport? archived;
 }
+
+/// 取得副本的進度（後端 server/src/pool/jobs.rs 的 `Progress`）。
+@immutable
+class PoolTransferProgress {
+  const PoolTransferProgress({this.phase = 'preparing', this.percent, this.bytes});
+
+  factory PoolTransferProgress.fromJson(Map<String, dynamic> json) => PoolTransferProgress(
+    phase: _as<String>(json['phase']) ?? 'preparing',
+    percent: _int(json['percent']),
+    bytes: _int(json['bytes']),
+  );
+
+  /// `preparing`（連線、來源整理檔案）、`receiving`、`resolving`、`writing`。
+  final String phase;
+  final int? percent;
+
+  /// 已接收的位元組數。
+  final int? bytes;
+
+  /// 這個階段完成的比例；不知道時是 null。
+  double? get share => percent == null ? null : percent! / 100;
+
+  /// 「正在接收 45% · 12.3 MB」。
+  String get label {
+    final ratio = percent == null ? '' : ' $percent%';
+    final size = bytes == null || bytes == 0 ? '' : ' · ${formatPoolBytes(bytes!)}';
+    return switch (phase) {
+      'receiving' => '正在接收$ratio$size',
+      'resolving' => '正在整理$ratio$size',
+      'writing' => '正在写入文件$ratio$size',
+      _ => '正在准备…',
+    };
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is PoolTransferProgress && other.phase == phase && other.percent == percent && other.bytes == bytes;
+
+  @override
+  int get hashCode => Object.hash(phase, percent, bytes);
+}
+
+/// 一次取得副本（或首次同步的遠端執行）：值是目前的進度，還沒讀到時是 null；[cancel] 請後端停下，等的那個請求隨即以 `cancelled`
+/// 結束。舊版後端沒有進度，也不能取消（[cancellable] 是 false）。
+class PoolTransfer extends ValueNotifier<PoolTransferProgress?> {
+  PoolTransfer() : super(null);
+
+  Future<void> Function()? _stop;
+  var _cancelling = false;
+  var _disposed = false;
+
+  bool get cancellable => _stop != null && !_cancelling;
+  bool get cancelling => _cancelling;
+
+  void _update(PoolTransferProgress? progress, Future<void> Function() stop) {
+    if (_disposed) return;
+    final first = _stop == null;
+    _stop = stop;
+    if (value != progress) {
+      value = progress;
+    } else if (first) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> cancel() async {
+    final stop = _stop;
+    if (stop == null || _cancelling) return;
+    _cancelling = true;
+    notifyListeners();
+    try {
+      await stop();
+    } catch (_) {
+      // 已經做完、或剛好連不上：恢復按鈕，等的那個請求自己有結果。
+      _cancelling = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+/// 使用者自己取消的：不當成錯誤顯示。
+bool isPoolCancelled(Object error) => error is ApiError && error.code == 'cancelled';
 
 /// 遠端池化執行（`POST /pool/execute`）與副本啟動（`POST /sessions`）的冪等鍵管理：
 /// 同一個選擇或封存確認重試時複用同一個鍵；換成另一個選擇、確認封存、或確認數字更新時換新鍵，避免觸發 409 `idempotency_conflict`。
@@ -3209,6 +3300,7 @@ class PoolApi {
     int? contextWindow,
     PoolBranchChoice? branchChoice,
     PoolArchiveConfirm? archiveConfirm,
+    PoolTransfer? transfer,
   }) async {
     final prompt = initialPrompt != null && initialPrompt.isNotEmpty ? initialPrompt : null;
     final json = await api.post<Map<String, dynamic>>('/pool/execute', {
@@ -3223,8 +3315,11 @@ class PoolApi {
       'contextWindow': (contextWindow != null && contextWindow > 0) ? contextWindow : null,
       if (branchChoice != null) 'branchChoice': branchChoice.toJson(),
       if (archiveConfirm != null) 'archiveConfirm': archiveConfirm.toJson(),
+      'background': true,
     }, poolCloneTimeout);
-    return PoolRemoteExecuteResult.fromJson(json);
+    return PoolRemoteExecuteResult.fromJson(
+      await _settled(json, '/pool/execute/${Uri.encodeComponent(idempotencyKey)}', transfer),
+    );
   }
 
   /// 透明執行副本 fetch：[serverId] 不為空時走主導端 Core-to-Core 代理（避免瀏覽器中轉 403），否則直連呼叫 B 端。
@@ -3338,14 +3433,47 @@ class PoolApi {
     await api.delete<Object?>('/pool/replicas/${Uri.encodeComponent(id)}');
   }
 
-  Future<PoolCloneResult> cloneReplica(String id, {PoolArchiveConfirm? archiveConfirm}) async {
-    final json = await api.post<Map<String, dynamic>>(
-      '/pool/replicas/${Uri.encodeComponent(id)}/clone',
-      archiveConfirm != null ? {'archiveConfirm': archiveConfirm.toJson()} : const {},
-      poolCloneTimeout,
-    );
-    return PoolCloneResult.fromJson(json);
+  static const _pollEvery = Duration(seconds: 1);
+
+  /// 查進度時短暫連不上（手機切到背景、換網路）再試這麼多次；後端的工作不受影響。
+  static const _pollRetries = 30;
+
+  /// 後端回 `pending` 時每秒查一次 [path] 直到做完，期間更新 [transfer]；做完的內容（或錯誤）照原本的請求回傳。
+  Future<Map<String, dynamic>> _settled(Map<String, dynamic> first, String path, PoolTransfer? transfer) async {
+    var json = first;
+    var failed = 0;
+    while (json['pending'] == true) {
+      transfer?._update(
+        json['progress'] is Map
+            ? PoolTransferProgress.fromJson((json['progress'] as Map).cast<String, dynamic>())
+            : null,
+        () => api.delete<Object?>(path),
+      );
+      await Future<void>.delayed(_pollEvery);
+      // 頁面已經離開：後端照做，不必再問。
+      if (transfer?._disposed ?? false) throw const ApiError('已取消', 0, {'code': 'cancelled'});
+      try {
+        json = await api.get<Map<String, dynamic>>(path);
+        failed = 0;
+      } on ApiError catch (error) {
+        if (!error.transient || ++failed > _pollRetries) rethrow;
+      }
+    }
+    return json;
   }
+
+  Future<PoolCloneResult> cloneReplica(String id, {PoolArchiveConfirm? archiveConfirm, PoolTransfer? transfer}) async {
+    final path = '/pool/replicas/${Uri.encodeComponent(id)}/clone';
+    final json = await api.post<Map<String, dynamic>>(path, {
+      if (archiveConfirm != null) 'archiveConfirm': archiveConfirm.toJson(),
+      'background': true,
+    }, poolCloneTimeout);
+    return PoolCloneResult.fromJson(await _settled(json, path, transfer));
+  }
+
+  /// 跟著已經在進行的取得（別的裝置、別的頁面開始的），做完或停下時結束；舊版後端沒有這個接口，回 ApiError。
+  Future<void> followClone(String id, PoolTransfer transfer) =>
+      _settled(const {'pending': true}, '/pool/replicas/${Uri.encodeComponent(id)}/clone', transfer);
 
   Future<PoolReplica> fetchReplica(String id, {bool confirm = false}) async {
     final json = await api.post<Map<String, dynamic>>(

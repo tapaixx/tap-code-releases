@@ -97,7 +97,41 @@ class _PoolPageState extends State<PoolPage> {
   @override
   void dispose() {
     _boundSpace?.unlisten(_onPoolMessage);
+    for (final transfer in _transfers.values) {
+      transfer.dispose();
+    }
     super.dispose();
+  }
+
+  /// 正在取得的副本的進度；這一頁自己開始的，與打開時已經在進行的（[_followClones]）。
+  final _transfers = <String, PoolTransfer>{};
+
+  /// 跟不上進度的（舊版後端）：不再每次重讀清單都問一遍。
+  final _unfollowable = <String>{};
+
+  void _endTransfer(String id) => _transfers.remove(id)?.dispose();
+
+  /// 別的裝置、別的頁面開始的取得：跟著看進度，結束時重讀清單。
+  void _followClones(List<PoolReplica> replicas) {
+    for (final replica in replicas) {
+      if (!replica.isCloning || _transfers.containsKey(replica.id) || _unfollowable.contains(replica.id)) continue;
+      final transfer = _transfers[replica.id] = PoolTransfer();
+      unawaited(
+        _poolApi
+            .followClone(replica.id, transfer)
+            .then(
+              (_) {},
+              onError: (Object error) {
+                if (!isPoolCancelled(error)) _unfollowable.add(replica.id);
+              },
+            )
+            .whenComplete(() {
+              if (!mounted || !identical(_transfers[replica.id], transfer)) return;
+              setState(() => _endTransfer(replica.id));
+              unawaited(_loadReplicas(silent: true));
+            }),
+      );
+    }
   }
 
   PoolApi get _poolApi => PoolApi(_boundApi ?? SettingsScope.of(context).scopedApi);
@@ -181,6 +215,7 @@ class _PoolPageState extends State<PoolPage> {
         _replicasWritable = list.writable && !(controller?.viewingRelay ?? false);
         _replicasLoading = false;
         _replicasError = null;
+        _followClones(list.replicas);
       });
       final pendingId = controller?.takePendingPoolReplicaId();
       if (pendingId != null && pendingId.isNotEmpty) {
@@ -284,17 +319,22 @@ class _PoolPageState extends State<PoolPage> {
 
   Future<void> _cloneReplica(PoolReplica replica, {PoolArchiveConfirm? archiveConfirm}) async {
     if (_cloningIds.contains(replica.id) || !_replicasWritable) return;
+    final transfer = PoolTransfer();
     setState(() {
+      _endTransfer(replica.id);
+      _transfers[replica.id] = transfer;
+      _unfollowable.remove(replica.id);
       _cloningIds.add(replica.id);
       _bActionError = null;
       _bNotice = null;
       _archiveError = null;
     });
     try {
-      final result = await _poolApi.cloneReplica(replica.id, archiveConfirm: archiveConfirm);
+      final result = await _poolApi.cloneReplica(replica.id, archiveConfirm: archiveConfirm, transfer: transfer);
       if (!mounted) return;
       setState(() {
         _cloningIds.remove(replica.id);
+        _endTransfer(replica.id);
         if (_archiveReplica?.id == replica.id) {
           _archiveReplica = null;
           _archivePrompt = null;
@@ -309,6 +349,7 @@ class _PoolPageState extends State<PoolPage> {
       final prompt = PoolArchivePrompt.fromApiError(err);
       setState(() {
         _cloningIds.remove(replica.id);
+        _endTransfer(replica.id);
         if (prompt != null) {
           _archiveReplica = replica;
           _archivePrompt = prompt;
@@ -321,10 +362,11 @@ class _PoolPageState extends State<PoolPage> {
         } else if (_archiveReplica?.id == replica.id && archiveConfirm != null) {
           _archiveError = err is ApiError ? err.message : '$err';
           _bActionError = null;
-        } else {
+        } else if (!isPoolCancelled(err)) {
           _bActionError = err is ApiError ? err.message : '$err';
         }
       });
+      unawaited(_loadReplicas(silent: true));
     }
   }
 
@@ -717,6 +759,7 @@ class _PoolPageState extends State<PoolPage> {
                           ).length,
                     writable: _replicasWritable,
                     cloning: _cloningIds.contains(item.replica.id) || item.effectiveState == 'cloning',
+                    transfer: _transfers[item.replica.id],
                     confirmingRemove: _confirmRemoveId == item.replica.id,
                     removing: _removing && _confirmRemoveId == item.replica.id,
                     onOpenDetail: () => _openReplicaDetail(context, item.replica, group.server),
@@ -828,6 +871,7 @@ class _ReplicaOverviewRow extends StatelessWidget {
     this.sessionCount = 0,
     required this.writable,
     required this.cloning,
+    this.transfer,
     required this.confirmingRemove,
     required this.removing,
     required this.onOpenDetail,
@@ -844,6 +888,7 @@ class _ReplicaOverviewRow extends StatelessWidget {
   final int sessionCount;
   final bool writable;
   final bool cloning;
+  final PoolTransfer? transfer;
   final bool confirmingRemove;
   final bool removing;
   final VoidCallback onOpenDetail;
@@ -949,8 +994,11 @@ class _ReplicaOverviewRow extends StatelessWidget {
           )
         : null;
 
+    final transferLine = !cloning || transfer == null
+        ? null
+        : PoolTransferLine(transfer: transfer!, fallback: isRebuilt ? '正在重新取得…' : '正在准备…', writable: writable);
     final actions = <Widget>[
-      if (writable && (isNotCloned || cloning))
+      if (transferLine == null && writable && (isNotCloned || cloning))
         Semantics(
           container: true,
           button: true,
@@ -1125,6 +1173,11 @@ class _ReplicaOverviewRow extends StatelessWidget {
                       ),
                     ),
                   ],
+                ),
+              if (transferLine != null)
+                Padding(
+                  padding: EdgeInsets.only(left: 26 * k),
+                  child: transferLine,
                 ),
               if (confirmingRemove)
                 Container(

@@ -81,7 +81,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/pool/replicas", get(list_replicas).post(add_replica))
         .route("/pool/replicas/ensure", post(ensure_replica))
         .route("/pool/replicas/{id}", delete(remove_replica))
-        .route("/pool/replicas/{id}/clone", post(clone_replica))
+        .route(
+            "/pool/replicas/{id}/clone",
+            post(clone_replica).get(clone_progress).delete(cancel_clone),
+        )
+        .route(
+            "/pool/execute/{key}",
+            get(execute_progress).delete(cancel_execute),
+        )
         .route("/pool/replicas/{id}/fetch", post(fetch_replica))
         .route("/pool/replicas/{id}/update", post(update_replica))
         .route("/pool/replicas/{id}/switch", post(switch_replica))
@@ -460,8 +467,53 @@ async fn execute_pool_session(
     require_writable(&state, &credential, &headers)?;
     let Json(input) =
         input.map_err(|_| PoolError::bad("invalid_request", "远程执行请求格式有误"))?;
-    let (status, body) = super::execute::execute(state, input).await?;
+    let (status, body) = if input.background {
+        let key = super::execute::job_key(&input.idempotency_key);
+        let jobs = &state.pool_flows.jobs;
+        jobs.run(&key, super::execute::execute(Arc::clone(&state), input));
+        jobs.wait(&key, Some(&key), super::jobs::FIRST_WAIT)
+            .await
+            .ok_or_else(|| PoolError::internal("后台任务中断"))??
+    } else {
+        super::execute::execute(state, input).await?
+    };
     Ok((status, Json(body)))
+}
+
+/// 遠端執行還在同步副本時的進度；做完時跟 `POST /pool/execute` 同樣的結果。
+async fn execute_progress(
+    State(state): State<Arc<AppState>>,
+    Extension(credential): Extension<Credential>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Result<(StatusCode, Json<Value>), PoolError> {
+    ensure_pool_ready(&state)?;
+    require_writable(&state, &credential, &headers)?;
+    let key = super::execute::job_key(&key);
+    let (status, body) = state
+        .pool_flows
+        .jobs
+        .wait(&key, Some(&key), super::jobs::FIRST_WAIT)
+        .await
+        .ok_or_else(not_running)??;
+    Ok((status, Json(body)))
+}
+
+async fn cancel_execute(
+    State(state): State<Arc<AppState>>,
+    Extension(credential): Extension<Credential>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Result<StatusCode, PoolError> {
+    ensure_pool_ready(&state)?;
+    require_writable(&state, &credential, &headers)?;
+    state
+        .pool_flows
+        .jobs
+        .transferring(&super::execute::job_key(&key))
+        .ok_or_else(not_running)?
+        .cancel();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remote_fetch_replica(
@@ -817,14 +869,56 @@ async fn ensure_replica(
     Extension(credential): Extension<Credential>,
     headers: HeaderMap,
     input: Result<Json<super::replicas::EnsureReplica>, axum::extract::rejection::JsonRejection>,
-) -> Result<Json<Value>, PoolError> {
+) -> Result<(StatusCode, Json<Value>), PoolError> {
     ensure_b_ready(&state)?;
     super::peers::direct_device(&state, &credential, &headers)?;
     let Json(input) =
         input.map_err(|_| PoolError::bad("invalid_request", "同步副本请求格式有误"))?;
-    let outcome = super::replicas::ensure(&state, &credential, input).await?;
+    if !input.background {
+        return Ok((
+            StatusCode::OK,
+            Json(ensure_outcome(&state, &credential, input).await?),
+        ));
+    }
+    // 發問的內核帶同樣的內容再問：鍵裡有全部參數，換了選擇就是另一個工作。
+    let key = format!(
+        "ensure:{}:{}",
+        credential.id,
+        serde_json::to_string(&input).map_err(PoolError::internal)?
+    );
+    let transfer = super::replicas::ensure_transfer(&state.store, &input);
+    let (job_state, job_credential) = (Arc::clone(&state), credential.clone());
+    let jobs = &state.pool_flows.jobs;
+    if !jobs.waiting(&key) {
+        jobs.run(&key, async move {
+            ensure_outcome(&job_state, &job_credential, input)
+                .await
+                .map(|body| (StatusCode::OK, body))
+        });
+    }
+    let outcome = jobs
+        .wait(&key, transfer.as_deref(), super::jobs::FIRST_WAIT)
+        .await
+        .ok_or_else(|| PoolError::internal("后台任务中断"))?;
+    if !matches!(outcome, Ok((StatusCode::ACCEPTED, _))) {
+        jobs.forget(&key);
+    }
+    let (status, mut body) = outcome?;
+    if status == StatusCode::ACCEPTED {
+        body["replicaId"] = json!(transfer);
+    }
+    Ok((status, Json(body)))
+}
+
+#[cfg(any(unix, windows))]
+async fn ensure_outcome(
+    state: &Arc<AppState>,
+    credential: &Credential,
+    input: super::replicas::EnsureReplica,
+) -> Result<Value, PoolError> {
+    let outcome = super::replicas::ensure(state, credential, input).await?;
     let mut body = json!({
-        "replica": replica_value(&state, outcome.replica).await?,
+        "replica": replica_value(state, outcome.replica).await?,
         "projectId": outcome.project_id,
         "branches": outcome.branches,
     });
@@ -837,7 +931,7 @@ async fn ensure_replica(
     if let Some(ref archived) = outcome.archived {
         archived.merge_into(&mut body);
     }
-    Ok(Json(body))
+    Ok(body)
 }
 
 #[cfg(any(unix, windows))]
@@ -860,7 +954,7 @@ async fn clone_replica(
     headers: HeaderMap,
     Path(id): Path<String>,
     body: axum::body::Bytes,
-) -> Result<Json<Value>, PoolError> {
+) -> Result<(StatusCode, Json<Value>), PoolError> {
     ensure_b_ready(&state)?;
     require_writable(&state, &credential, &headers)?;
     let request = if body.iter().all(u8::is_ascii_whitespace) {
@@ -869,13 +963,75 @@ async fn clone_replica(
         serde_json::from_slice::<super::replicas::CloneRequest>(&body)
             .map_err(|_| PoolError::bad("invalid_request", "取得副本请求格式有误"))?
     };
-    let outcome =
-        super::replicas::clone_replica(&state, &id, request.archive_confirm.as_ref()).await?;
-    let mut value = replica_value(&state, outcome.replica).await?;
-    if let Some(ref archived) = outcome.archived {
-        archived.merge_into(&mut value);
-    }
-    Ok(Json(value))
+    let background = request.background;
+    let (job_state, job_id) = (Arc::clone(&state), id.clone());
+    let work = async move {
+        let confirm = request.archive_confirm.as_ref();
+        let outcome = super::replicas::clone_replica(&job_state, &job_id, confirm).await?;
+        let mut value = replica_value(&job_state, outcome.replica).await?;
+        if let Some(ref archived) = outcome.archived {
+            archived.merge_into(&mut value);
+        }
+        Ok((StatusCode::OK, value))
+    };
+    let (status, body) = if background {
+        let key = format!("clone:{id}");
+        state.pool_flows.jobs.run(&key, work);
+        state
+            .pool_flows
+            .jobs
+            .wait(&key, Some(&id), super::jobs::FIRST_WAIT)
+            .await
+            .ok_or_else(|| PoolError::internal("后台任务中断"))??
+    } else {
+        work.await?
+    };
+    Ok((status, Json(body)))
+}
+
+/// 沒有正在做、也沒有剛做完的工作（例如執行內核重啟過）。
+fn not_running() -> PoolError {
+    PoolError::new(
+        StatusCode::NOT_FOUND,
+        "not_running",
+        "没有正在进行的操作，请刷新后重试",
+    )
+}
+
+/// 取得副本的進度：還在做時 202，做完時跟 `POST …/clone` 同樣的結果（開會話、遠端執行帶起的取得只有進度）。
+#[cfg(any(unix, windows))]
+async fn clone_progress(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Value>), PoolError> {
+    ensure_b_ready(&state)?;
+    let jobs = &state.pool_flows.jobs;
+    let (status, body) = match jobs.transferring(&id) {
+        Some(transfer) => super::jobs::pending(Some(transfer.progress())),
+        None => jobs
+            .wait(&format!("clone:{id}"), Some(&id), std::time::Duration::ZERO)
+            .await
+            .ok_or_else(not_running)??,
+    };
+    Ok((status, Json(body)))
+}
+
+#[cfg(any(unix, windows))]
+async fn cancel_clone(
+    State(state): State<Arc<AppState>>,
+    Extension(credential): Extension<Credential>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, PoolError> {
+    ensure_b_ready(&state)?;
+    require_replica_writable(&state, &credential, &headers, &id)?;
+    state
+        .pool_flows
+        .jobs
+        .transferring(&id)
+        .ok_or_else(not_running)?
+        .cancel();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(any(unix, windows))]
@@ -1031,6 +1187,10 @@ use unsupported_transaction as ensure_replica;
 use unsupported_transaction as remove_replica;
 #[cfg(not(any(unix, windows)))]
 use unsupported_transaction as clone_replica;
+#[cfg(not(any(unix, windows)))]
+use unsupported_transaction as clone_progress;
+#[cfg(not(any(unix, windows)))]
+use unsupported_transaction as cancel_clone;
 #[cfg(not(any(unix, windows)))]
 use unsupported_transaction as fetch_replica;
 #[cfg(not(any(unix, windows)))]

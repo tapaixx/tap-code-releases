@@ -411,9 +411,19 @@ async fn outbound_authorize_execute_pull_and_push_auto_writeback_without_inbound
         "initialPrompt": "hello-remote-pool",
         "title": "远程构建会话",
     });
-    let (ex_code, ex_val) = lab
-        .a_call(Method::POST, "/pool/execute", Some(exec_req.clone()))
+    // 第一次在背景做：還沒好時查進度，做完的結果跟一次等到底的一樣；重試不帶 background 也接得上。
+    let mut in_background = exec_req.clone();
+    in_background["background"] = json!(true);
+    let (mut ex_code, mut ex_val) = lab
+        .a_call(Method::POST, "/pool/execute", Some(in_background))
         .await;
+    while ex_code == 202 {
+        assert_eq!(ex_val["pending"], true, "{ex_val}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        (ex_code, ex_val) = lab
+            .a_call(Method::GET, "/pool/execute/exec-idem-k1", None)
+            .await;
+    }
     assert_eq!(ex_code, 201, "{ex_val}");
     let replica_id = ex_val["replicaId"].as_str().unwrap().to_string();
     let remote_project_id = ex_val["remoteProjectId"].as_str().unwrap().to_string();

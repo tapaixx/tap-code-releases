@@ -59,6 +59,10 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
   String? _pushesError;
 
   var _cloning = false;
+
+  /// 正在取得的進度：這一頁自己開始的，或打開時已經在進行的（[_followClone]）。
+  PoolTransfer? _transfer;
+  var _unfollowable = false;
   var _fetching = false;
   var _confirmingLink = false;
   var _rechecking = false;
@@ -120,6 +124,7 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
   void dispose() {
     _copiedTimer?.cancel();
     _pushMessage.dispose();
+    _transfer?.dispose();
     _unsubscribe();
     super.dispose();
   }
@@ -212,6 +217,7 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
         }
         _loading = false;
         _loadError = null;
+        _followClone();
       });
     } catch (err) {
       if (!mounted || gen != _gen) return;
@@ -220,6 +226,32 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
         _loadError = err is ApiError ? err.message : '$err';
       });
     }
+  }
+
+  /// 別的裝置、別的頁面開始的取得：跟著看進度，結束時重讀。
+  void _followClone() {
+    if (!_replica.isCloning || _transfer != null || _unfollowable) return;
+    final transfer = _transfer = PoolTransfer();
+    unawaited(
+      _poolApi()
+          .followClone(_replica.id, transfer)
+          .then(
+            (_) {},
+            onError: (Object error) {
+              if (!isPoolCancelled(error)) _unfollowable = true;
+            },
+          )
+          .whenComplete(() {
+            if (!mounted || !identical(_transfer, transfer)) return;
+            setState(_endTransfer);
+            unawaited(_load(silent: true));
+          }),
+    );
+  }
+
+  void _endTransfer() {
+    _transfer?.dispose();
+    _transfer = null;
   }
 
   Future<void> _copyPath() async {
@@ -234,18 +266,23 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
 
   Future<void> _cloneReplica({PoolArchiveConfirm? archiveConfirm}) async {
     if (_anyBusy || !_writable) return;
+    final transfer = PoolTransfer();
     setState(() {
+      _endTransfer();
+      _transfer = transfer;
+      _unfollowable = false;
       _cloning = true;
       _actionError = null;
       _archiveError = null;
       _notice = null;
     });
     try {
-      final result = await _poolApi().cloneReplica(_replica.id, archiveConfirm: archiveConfirm);
+      final result = await _poolApi().cloneReplica(_replica.id, archiveConfirm: archiveConfirm, transfer: transfer);
       if (!mounted) return;
       setState(() {
         _replica = result.replica;
         _cloning = false;
+        _endTransfer();
         _archivePrompt = null;
         _archivePromptUpdated = false;
         _archiveError = null;
@@ -259,6 +296,7 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
       final prompt = PoolArchivePrompt.fromApiError(err);
       setState(() {
         _cloning = false;
+        _endTransfer();
         if (prompt != null) {
           _archivePrompt = prompt;
           _archivePromptUpdated = archiveConfirm != null;
@@ -270,7 +308,7 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
         } else if (_archivePrompt != null && archiveConfirm != null) {
           _archiveError = err is ApiError ? err.message : '$err';
           _actionError = null;
-        } else {
+        } else if (!isPoolCancelled(err)) {
           _actionError = err is ApiError ? err.message : '$err';
         }
       });
@@ -1051,7 +1089,12 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
             SettingsSection(
               title: '同步操作',
               children: [
-                if (!replica.isCloned || replica.isRebuilt)
+                if (_transfer case final transfer?)
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
+                    child: PoolTransferLine(transfer: transfer, fallback: '正在准备…', writable: _writable),
+                  )
+                else if (!replica.isCloned || replica.isRebuilt)
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
                     child: _ActionLine(

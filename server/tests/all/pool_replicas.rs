@@ -145,6 +145,64 @@ async fn deferred_clone_fetch_and_remove_keep_the_worktree() {
     c.lab.clean_groups().await;
 }
 
+/// 在背景取得：請求馬上回 202，之後查得到進度與結果；取消後不留下目錄，也不記成錯誤，可以再取得。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_clone_reports_progress_and_can_be_cancelled() {
+    let c = Copy::added().await;
+    let route = c.route("/clone");
+    let start = || {
+        c.lab
+            .b_call(Method::POST, &route, Some(json!({"background":true})))
+    };
+    let ask = || c.lab.b_call(Method::GET, &route, None);
+    let (status, body) = ask().await;
+    assert_eq!((status, &body["code"]), (404, &json!("not_running")));
+    assert_eq!(c.lab.b_call(Method::DELETE, &route, None).await.0, 404);
+
+    let gate = hold(&c.lab, "upload");
+    let (status, body) = start().await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["pending"], true);
+    wait_for("來源開始傳送", || {
+        gate.with_extension("seen").exists()
+    })
+    .await;
+    let (status, body) = ask().await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["progress"]["phase"], "preparing", "{body}");
+    assert_eq!(c.lab.b_call(Method::DELETE, &route, None).await.0, 204);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let (status, body) = loop {
+        let answer = ask().await;
+        if answer.0 != 202 {
+            break answer;
+        }
+        assert!(std::time::Instant::now() < deadline, "取消沒有生效");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!((status, &body["code"]), (409, &json!("cancelled")));
+    assert!(!c.path.exists());
+    assert!(fs::read_dir(c.path.parent().unwrap()).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".clone-")));
+    let row = &c.lab.b_call(Method::GET, "/pool/replicas", None).await.1["replicas"][0];
+    assert_eq!(row["state"], "not_cloned", "{row}");
+    assert_eq!(row["error"], Value::Null, "{row}");
+
+    fs::remove_file(gate).unwrap();
+    let (mut status, mut row) = start().await;
+    while status == 202 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        (status, row) = ask().await;
+    }
+    assert_eq!(status, 200, "{row}");
+    assert_eq!(row["state"], "ready");
+    assert!(c.path.join("hello.txt").exists());
+    c.lab.clean_groups().await;
+}
+
 /// 會話頁只查自己的副本：給了 `id` 或 `path` 就只回傳相符的副本（兩者是「或」），來源清單照舊；都沒給時回傳全部。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn listing_can_be_narrowed_to_the_replica_a_session_uses() {

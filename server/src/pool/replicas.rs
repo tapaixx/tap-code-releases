@@ -6,6 +6,7 @@ use super::tree_io;
 use super::{
     execute::{plausible_branch_name, ArchiveConfirm, BranchChoice, UnpushedBranch},
     frame,
+    jobs::{Progress, Transfer},
     peers::Available,
     proxy, shadow, shares, PoolError,
 };
@@ -37,7 +38,10 @@ fn interval() -> Duration {
         .clamp(1, 3600);
     Duration::from_secs(seconds)
 }
-const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
+/// 等副本的鎖最多這麼久。
+const LOCK_WAIT: Duration = Duration::from_secs(120);
+/// 取得副本時 git 這麼久沒有任何進展就中止；有進展時不限總時間（傳輸本身另有 `frame::TOTAL_TIMEOUT`）。
+const CLONE_STALL: Duration = Duration::from_secs(120);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 路徑 3（只帶副本 `projectId` 開會話）等副本鎖的上限：短於擁有端 `LAUNCH_TIMEOUT`（30 秒），預設 20 秒。
@@ -126,6 +130,9 @@ pub(super) struct Add {
 pub(super) struct CloneRequest {
     #[serde(default)]
     pub archive_confirm: Option<ArchiveConfirm>,
+    /// 在背景取得：還沒做完就先回 202，之後查 `GET /pool/replicas/{id}/clone`。
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,7 +175,7 @@ pub(super) struct ObtainOutcome {
     pub archived: Option<ArchiveReport>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct EnsureReplica {
     pub owner_backend_id: String,
@@ -178,6 +185,9 @@ pub(super) struct EnsureReplica {
     pub branch_choice: Option<BranchChoice>,
     #[serde(default)]
     pub archive_confirm: Option<ArchiveConfirm>,
+    /// 還沒做完就先回 202；發問的內核帶同樣的內容再問一次，直到做完。
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -313,7 +323,7 @@ async fn lock_with(
 }
 
 async fn lock(store: &Store, id: &str) -> Result<OwnedMutexGuard<()>, PoolError> {
-    lock_with(store, id, CLONE_TIMEOUT, PoolError::busy).await
+    lock_with(store, id, LOCK_WAIT, PoolError::busy).await
 }
 
 fn project_launch_busy() -> PoolError {
@@ -881,6 +891,68 @@ async fn output(mut cmd: Command, limit: Duration) -> Result<std::process::Outpu
         .map_err(|_| PoolError::conflict("timeout", "共享文件夹同步超时"))?
         .map_err(PoolError::internal)
 }
+
+/// 帶 `--progress` 的 git：進度記進 `transfer`，`stall` 這麼久沒有任何輸出就中止，取消時馬上結束。回傳的 stderr 不含進度行。
+async fn output_with_progress(
+    mut cmd: Command,
+    transfer: &Transfer,
+    stall: Duration,
+) -> Result<std::process::Output, PoolError> {
+    use tokio::io::AsyncReadExt;
+    const KEEP: usize = 64 * 1024;
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(PoolError::internal)?;
+    let mut pipe = child.stderr.take().expect("stderr 已接上管線");
+    let mut kept = Vec::new();
+    let mut line = Vec::new();
+    let mut finish = |line: &mut Vec<u8>| {
+        match Progress::parse(&String::from_utf8_lossy(line)) {
+            Some(progress) => transfer.set(progress),
+            None if kept.len() + line.len() < KEEP => {
+                kept.extend_from_slice(line);
+                kept.push(b'\n');
+            }
+            None => {}
+        }
+        line.clear();
+    };
+    let mut buffer = [0u8; 4096];
+    loop {
+        let read = tokio::select! {
+            _ = transfer.cancelled() => return Err(PoolError::cancelled()),
+            read = tokio::time::timeout(stall, pipe.read(&mut buffer)) => read
+                .map_err(|_| PoolError::conflict("timeout", "共享文件夹同步超时：长时间未收到数据，已中止"))?
+                .map_err(PoolError::internal)?,
+        };
+        if read == 0 {
+            break;
+        }
+        for &byte in &buffer[..read] {
+            if matches!(byte, b'\r' | b'\n') {
+                finish(&mut line);
+            } else if line.len() < KEEP {
+                line.push(byte);
+            }
+        }
+    }
+    finish(&mut line);
+    let status = tokio::select! {
+        _ = transfer.cancelled() => return Err(PoolError::cancelled()),
+        status = tokio::time::timeout(stall, child.wait()) => status
+            .map_err(|_| PoolError::conflict("timeout", "共享文件夹同步超时"))?
+            .map_err(PoolError::internal)?,
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: Vec::new(),
+        stderr: kept,
+    })
+}
+
 /// 只讀的 git（列清單時每次都跑）：逾時 5 秒，失敗或逾時時為 None。
 async fn read_raw(data: &Path, dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut cmd = tool(data, dir);
@@ -2217,6 +2289,8 @@ async fn obtain_once(
 
     let previous = row.state.clone();
     let old_epoch = row.epoch;
+    // 先登記進度再改狀態：看到「正在取得」的頁面馬上會來問。
+    let transfer = state.pool_flows.jobs.transfer(&row.id);
     row.state = "cloning".into();
     row.error = None;
     save(state, &row, true)?;
@@ -2236,6 +2310,7 @@ async fn obtain_once(
             #[cfg(windows)]
             git.arg("--no-checkout");
             git.args([
+                "--progress",
                 "--origin",
                 "origin",
                 "--no-single-branch",
@@ -2247,7 +2322,7 @@ async fn obtain_once(
             ])
             .arg(uri(&row))
             .arg(&stage);
-            let clone_out = output(git, CLONE_TIMEOUT).await?;
+            let clone_out = output_with_progress(git, &transfer, CLONE_STALL).await?;
             if !clone_out.status.success() {
                 let stderr = String::from_utf8_lossy(&clone_out.stderr);
                 let missing_branch = !stderr.contains("tap-pool: ")
@@ -2293,6 +2368,7 @@ async fn obtain_once(
                 fallback.arg("--no-checkout");
                 fallback
                     .args([
+                        "--progress",
                         "--origin",
                         "origin",
                         "--no-single-branch",
@@ -2302,7 +2378,7 @@ async fn obtain_once(
                     ])
                     .arg(uri(&row))
                     .arg(&stage);
-                let fb_out = output(fallback, CLONE_TIMEOUT).await?;
+                let fb_out = output_with_progress(fallback, &transfer, CLONE_STALL).await?;
                 if !fb_out.status.success() || !real_repo(&stage) {
                     if let Some(rebuilt_err) =
                         check_clone_rebuilt(state, &row, expected, &fb_out).await
@@ -2353,8 +2429,8 @@ async fn obtain_once(
                 {
                     let expected_files = validate_windows_tree(&data, &stage, "HEAD").await?;
                     let mut checkout = tool(&data, &stage);
-                    checkout.args(["checkout", "--quiet", "HEAD"]);
-                    let co = output(checkout, CLONE_TIMEOUT).await?;
+                    checkout.args(["checkout", "--progress", "HEAD"]);
+                    let co = output_with_progress(checkout, &transfer, CLONE_STALL).await?;
                     if !co.status.success() {
                         if let Some(err) = long_path_error(&co.stderr) {
                             return Err(err);
@@ -2424,6 +2500,8 @@ async fn obtain_once(
             return Err(PoolError::internal("新取得的暂存副本标记校验失败"));
         }
 
+        // 之後是換上新目錄：從這裡起不再取消。
+        transfer.check()?;
         if needs_archive {
             // 交換前再次核對舊目錄狀態（避免取得新副本期間啟動了會話或增加了未確認的檔案／提交）。
             let preflight = inspect_archive_preflight(state, &data, &row, &dest, expected).await?;
@@ -2513,7 +2591,8 @@ async fn obtain_once(
                 cleanup_stage(stage);
             }
             row.state = previous;
-            row.error = Some(error.message.clone());
+            // 使用者自己取消的不算錯誤。
+            row.error = (error.code != "cancelled").then(|| error.message.clone());
             save(state, &row, true)?;
             return Err(error);
         }
@@ -5297,6 +5376,14 @@ fn by_owner_and_folder(
         .map_err(PoolError::internal)
 }
 
+/// `ensure` 正在取得的那一份的鍵（副本還沒登記時沒有）。
+pub(super) fn ensure_transfer(store: &Store, input: &EnsureReplica) -> Option<String> {
+    by_owner_and_folder(store, &input.owner_backend_id, &input.folder_id)
+        .ok()
+        .flatten()
+        .map(|row| row.id)
+}
+
 /// Core-to-Core 冪等確保執行端 `B` 上的副本與本地項目已建立並同步首次工作樹（`POST /pool/replicas/ensure`）。
 pub(super) async fn ensure(
     state: &Arc<AppState>,
@@ -5833,6 +5920,45 @@ async fn poll(state: &Arc<AppState>, fetch: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 有輸出就一直等，停住才中止；取消馬上結束；留下的錯誤訊息不含進度行。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_transfer_stops_only_when_stalled_or_cancelled() {
+        let jobs = super::super::jobs::Jobs::default();
+        let transfer = jobs.transfer("copy");
+        let sh = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]).kill_on_drop(true);
+            cmd
+        };
+        let stall = Duration::from_millis(700);
+        // 總共比 stall 久，但中間一直有進展。
+        let steady = "for n in 1 2 3 4 5 6; do printf 'Receiving objects:  %s0%% (1/2), 2.00 KiB\\r' $n >&2; sleep .2; done; echo 'fatal: end' >&2; exit 3";
+        let out = output_with_progress(sh(steady), &transfer, stall)
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "fatal: end");
+        let progress = transfer.progress();
+        assert_eq!((progress.percent, progress.bytes), (Some(60), Some(2048)));
+
+        let error = output_with_progress(sh("exec sleep 30"), &transfer, stall)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "timeout");
+
+        let started = std::time::Instant::now();
+        let (result, _) = tokio::join!(
+            output_with_progress(sh("exec sleep 30"), &transfer, Duration::from_secs(30)),
+            async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                transfer.cancel();
+            }
+        );
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     fn sample_replica() -> Replica {
         Replica {
