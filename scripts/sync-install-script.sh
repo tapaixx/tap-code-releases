@@ -585,7 +585,10 @@ sync_one() {
         const remote = JSON.parse(fs.readFileSync(process.argv[1], "utf8") || "{}");
         const want = fs.readFileSync(process.argv[2]);
         const have = Buffer.from((remote.content || "").replace(/\s+/g, ""), "base64");
-        console.log(Buffer.compare(have, want) === 0 ? "1" : "0");
+        // 超過 1 MB 的檔案不回傳內容（encoding 為 none），改以 git blob 的 sha 比對，否則每次都會多一筆沒有改動的提交。
+        const blob = require("crypto").createHash("sha1").update("blob " + want.length + "\0").update(want).digest("hex");
+        const same = Buffer.compare(have, want) === 0 || (remote.encoding === "none" && remote.sha === blob);
+        console.log(same ? "1" : "0");
         if (remote.sha) process.stderr.write(remote.sha);
       ' "$RESPONSE" "$rendered" 2>"$WORK/sha")
       existing_sha=$(cat "$WORK/sha")
