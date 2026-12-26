@@ -3,19 +3,20 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/ui/seek_list.dart';
 
-/// 每一項都估 100 高；真的是 [real]。
+/// 每一項都估 [each] 高；真的是 [real]。
 class _Guess implements SeekExtents {
   _Guess(this.count, this.real);
 
   final int count;
   final double Function(int index) real;
   final seen = <int, double>{};
+  double each = 100;
 
   @override
   double before(int index) {
     var total = 0.0;
     for (var i = 0; i < index; i++) {
-      total += seen[i] ?? 100;
+      total += seen[i] ?? each;
     }
     return total;
   }
@@ -72,6 +73,15 @@ void main() {
     expect(built.length, lessThan(30));
     // 已經建出來的不必跳。
     expect(list.seek(700), isFalse);
+  });
+
+  testWidgets('跳了之後、排版前估的高度又補算過：照跳的當下算出來的位置停，不會停到別處', (tester) async {
+    await show(tester);
+    expect(list.seek(700), isTrue);
+    scroll.jumpTo(guess.before(700) - 200);
+    guess.each = 140;
+    await tester.pump();
+    expect(bottomOf(tester, 700), closeTo(600 - 200, 0.01));
   });
 
   testWidgets('從估的位置捲回起點：每一格都只動捲的那麼多，起點剛好在 0', (tester) async {

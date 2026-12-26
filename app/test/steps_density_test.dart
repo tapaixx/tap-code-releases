@@ -98,7 +98,7 @@ Widget _buildConversation(
 );
 
 void main() {
-  testWidgets('手機觸控：標題列 42px、步驟列與命令群組 36px，相鄰點擊精準且按鈕外擴不搶列', (tester) async {
+  testWidgets('手機觸控：步驟列 26px、標題列 28px、命令群組 26px，相鄰點擊精準且按鈕外擴不搶列', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -118,16 +118,18 @@ void main() {
 
     final headFinder = find.bySemanticsLabel(RegExp(r'步骤：读 2、改 1、运行 2'));
     expect(headFinder, findsOneWidget);
-    await tester.tap(headFinder);
-    await tester.pump(const Duration(milliseconds: 200));
+    if (find.text('运行了 2 条命令').evaluate().isEmpty) {
+      await tester.tap(headFinder);
+      await tester.pump(const Duration(milliseconds: 200));
+    }
 
     final headRect = tester.getRect(headFinder);
-    expect(headRect.height, closeTo(42.0, 0.5));
+    expect(headRect.height, closeTo(28.0, 0.5));
 
     final read1Finder = find.bySemanticsLabel(RegExp(r'^读取\nREADME\.md'));
     final read2Finder = find.bySemanticsLabel(RegExp(r'^读取\nsrc/app\.ts'));
     final writeFinder = find.bySemanticsLabel(RegExp(r'^写入\npreview\.html'));
-    final cmdHeadFinder = find.bySemanticsLabel(RegExp(r'^运行\n2 条命令'));
+    final cmdHeadFinder = find.bySemanticsLabel(RegExp(r'^运行了 2 条命令'));
     final cmd1Finder = find.bySemanticsLabel(RegExp(r'^运行\n检查工作树状态'));
     final cmd2Finder = find.bySemanticsLabel(RegExp(r'^运行\n运行单元测试'));
 
@@ -138,23 +140,23 @@ void main() {
     final cmd1Rect = tester.getRect(cmd1Finder);
     final cmd2Rect = tester.getRect(cmd2Finder);
 
-    expect(read1Rect.height, closeTo(36.0, 0.5));
-    expect(read2Rect.height, closeTo(36.0, 0.5));
-    expect(writeRect.height, closeTo(36.0, 0.5));
-    expect(cmdHeadRect.height, closeTo(36.0, 0.5));
-    expect(cmd1Rect.height, closeTo(36.0, 0.5));
-    expect(cmd2Rect.height, closeTo(36.0, 0.5));
+    expect(read1Rect.height, closeTo(26.0, 0.5));
+    expect(read2Rect.height, closeTo(26.0, 0.5));
+    expect(writeRect.height, closeTo(26.0, 0.5));
+    expect(cmdHeadRect.height, closeTo(26.0, 0.5));
+    expect(cmd1Rect.height, closeTo(26.0, 0.5));
+    expect(cmd2Rect.height, closeTo(26.0, 0.5));
 
     // 相鄰步驟列之間零空隙
     expect(read2Rect.top, closeTo(read1Rect.bottom, 0.1));
     expect(writeRect.top, closeTo(read2Rect.bottom, 0.1));
     expect(cmd2Rect.top, closeTo(cmd1Rect.bottom, 0.1));
 
-    // 第一列右側「预览 README.md」跟那一列一樣高：列的最上緣也點得到
+    // 第一列右側「预览 README.md」視覺高 26px，在列上方 3px（卡片上內距）處可透過 TouchHitPad 36px 熱區命中
     final preview1Finder = find.bySemanticsLabel('预览 README.md');
     final preview1Rect = tester.getRect(preview1Finder);
-    expect(preview1Rect.height, closeTo(36.0, 0.5));
-    await tester.tapAt(Offset(preview1Rect.center.dx, read1Rect.top + 1));
+    expect(preview1Rect.height, closeTo(26.0, 0.5));
+    await tester.tapAt(Offset(preview1Rect.center.dx, preview1Rect.top - 3));
     await tester.pump(const Duration(milliseconds: 100));
     expect(previewed, ['README.md']);
 
@@ -181,7 +183,7 @@ void main() {
     expect(annotated, ['preview.html']);
   });
 
-  testWidgets('手機觸控：步驟內思考列（_ThinkingRow）最小高 36px 且與相鄰步驟零空隙', (tester) async {
+  testWidgets('手機觸控：步驟內思考列（_ThinkingRow）最小高 26px 且與相鄰步驟零空隙', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -218,8 +220,10 @@ void main() {
 
     final headFinder = find.bySemanticsLabel(RegExp(r'步骤：读 1'));
     expect(headFinder, findsOneWidget);
-    await tester.tap(headFinder);
-    await tester.pump(const Duration(milliseconds: 200));
+    if (find.bySemanticsLabel(RegExp(r'^思考\n')).evaluate().isEmpty) {
+      await tester.tap(headFinder);
+      await tester.pump(const Duration(milliseconds: 200));
+    }
 
     final thinkFinder = find.bySemanticsLabel(RegExp(r'^思考\n'));
     final readFinder = find.bySemanticsLabel(RegExp(r'^读取\nREADME\.md'));
@@ -228,8 +232,8 @@ void main() {
 
     final thinkRect = tester.getRect(thinkFinder);
     final readRect = tester.getRect(readFinder);
-    expect(thinkRect.height, closeTo(36.0, 0.5));
-    expect(readRect.height, closeTo(36.0, 0.5));
+    expect(thinkRect.height, closeTo(26.0, 0.5));
+    expect(readRect.height, closeTo(26.0, 0.5));
     expect(readRect.top, closeTo(thinkRect.bottom, 0.1));
 
     await tester.tap(thinkFinder);
@@ -255,19 +259,21 @@ void main() {
 
     final headFinder = find.bySemanticsLabel(RegExp(r'步骤：读 2、改 1、运行 2'));
     expect(headFinder, findsOneWidget);
-    // 電腦上標題列 28、步驟列 27（畫面上的像素），比觸控的 36 緊湊。
-    expect(tester.getRect(headFinder).height, closeTo(28.0, 0.5));
+    // 電腦端在 UiScale(touch: false) 縮放（14/13）下，22*13/14 維持原 22px、按鈕 24*13/14 維持原 24px（遠小於觸控 28/26）
+    expect(tester.getRect(headFinder).height, closeTo(22.0, 1.0));
 
-    await tester.tap(headFinder);
-    await tester.pump(const Duration(milliseconds: 200));
+    if (find.text('运行了 2 条命令').evaluate().isEmpty) {
+      await tester.tap(headFinder);
+      await tester.pump(const Duration(milliseconds: 200));
+    }
 
     final read1Rect = tester.getRect(find.bySemanticsLabel(RegExp(r'^读取\nREADME\.md')));
     final read2Rect = tester.getRect(find.bySemanticsLabel(RegExp(r'^读取\nsrc/app\.ts')));
-    final cmdHeadRect = tester.getRect(find.bySemanticsLabel(RegExp(r'^运行\n2 条命令')));
+    final cmdHeadRect = tester.getRect(find.bySemanticsLabel(RegExp(r'^运行了 2 条命令')));
     final previewRect = tester.getRect(find.bySemanticsLabel('预览 README.md'));
 
-    expect(read1Rect.height, closeTo(27.0, 0.5));
-    expect(cmdHeadRect.height, closeTo(27.0, 0.5));
+    expect(read1Rect.height, closeTo(22.0, 1.0));
+    expect(cmdHeadRect.height, closeTo(22.0, 1.0));
     expect(previewRect.height, closeTo(24.0, 1.0));
     // 電腦版保留 spacing: 1（乘以桌面縮放約 1.08px）
     expect(read2Rect.top - previewRect.bottom, greaterThan(0.5));

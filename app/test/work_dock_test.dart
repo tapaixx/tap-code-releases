@@ -142,7 +142,7 @@ void _expectChatHeight(WidgetTester tester, {double minimum = 500}) {
   // 思考把步驟分成前後兩段：前一段自己收成一行，正在執行的在最下面那一行。每一行都只佔一列。
   expect(_head, findsWidgets);
   for (final line in _head.evaluate()) {
-    expect(line.size!.height, closeTo(line.widget is TraceHead ? 42 : 36, 0.01));
+    expect(line.size!.height, closeTo(28, 0.01));
   }
   final viewport = tester.getRect(find.ancestor(of: find.byType(LivePill), matching: find.byType(Stack)).first);
   expect(viewport.height, greaterThan(minimum));

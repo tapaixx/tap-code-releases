@@ -1,5 +1,5 @@
-// 一輪工作在對話裡的樣子：平常是一行小字（读 2　搜 1　改 1　运行 1　14m 0s），點了展開成一塊淡底的逐條記錄。這裡只管
-// 排版：左邊是動詞與對象，結果靠右，用時自己一欄，上下幾列才比得出哪一步最久。內容由對話頁（conversation.dart）放進來。
+// 一輪工作在對話裡的樣子：平常是一行小字（读 2　搜 1　改 1　运行 1　14m 0s），點了展開成一塊淡底的逐條記錄。這裡只管那一行
+// 與外面的那一塊；步驟是連續的清單，密度優先，字與列高都比正文小一號。每一列由對話頁（conversation.dart）放進來。
 import 'dart:async';
 
 import 'package:clock/clock.dart';
@@ -9,7 +9,6 @@ import '../../logic/transcript.dart' show duration;
 import '../../theme/theme.dart';
 import '../../ui/code_tones.dart';
 import '../../ui/form.dart' show cssPx;
-import '../../ui/hover_reveal.dart';
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/no_select_tap.dart';
@@ -17,27 +16,24 @@ import '../../ui/outset.dart';
 import '../../ui/title_tip.dart';
 import '../../ui/turning_arc.dart';
 import '../../ui/ui_scale.dart';
-import 'turn_outcome.dart' show CodaLink;
+import 'turn_outcome.dart' show CodaLink, codaText;
 
-/// 步驟、輪末與「下一个待处理」共用的小字：12.5、行高 20、說明灰，數字等寬（用時一秒一跳時後面的字不動）。
-TextStyle traceText(BuildContext context, {Color? color, FontWeight weight = FontWeight.w400}) {
-  final k = cssPx(context);
-  return TapText.sans(
-    12.5 * k,
-    height: 20 * k,
-    weight: weight,
-    color: color ?? TapTheme.colorsOf(context).mutedFg,
-  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
-}
+/// 步驟那一行的小字：說明灰，跟展開後每一列的字同一級，數字等寬（用時一秒一跳時後面的字不動）。
+TextStyle traceText(BuildContext context, {Color? color, FontWeight weight = FontWeight.w400}) => TapText.sans(
+  10.6786,
+  height: 14.4161,
+  weight: weight,
+  color: color ?? TapTheme.colorsOf(context).mutedFg,
+).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
 
-/// 記錄裡的對象（命令、路徑）：等寬字，比說明深。
-TextStyle traceCode(BuildContext context, {Color? color}) {
-  final k = cssPx(context);
-  return TapText.mono(13 * k, height: 20 * k, color: color ?? TapTheme.colorsOf(context).fg2);
-}
+/// 那一行裡的對象（命令、路徑）：等寬字，比說明深。
+TextStyle traceCode(BuildContext context) =>
+    TapText.mono(10.2143, height: 13.7893, color: TapTheme.colorsOf(context).fg2);
 
-/// 一輪（或其中一段）步驟的那一行：滑過是淡灰底，點了展開、收起。往左右各多出 8，淡灰底才不會貼著字。手機一行 42 高
-/// 都點得到，清單的間距扣掉多出來的那一截（conversation.dart 的 [_topMargin]），看起來仍是一行小字。
+/// 步驟那一行多高：電腦 22；手機 28，步驟是連續的清單，密度優先，整行都點得到。
+double _lineHeight(BuildContext context) => UiScale.touchOf(context) ? 28 : 22 * cssPx(context);
+
+/// 一輪（或其中一段）步驟的那一行：滑過是淡灰底，點了展開、收起。往左右各多出 8，淡灰底才不會貼著字。
 class TraceHead extends StatefulWidget {
   const TraceHead({
     super.key,
@@ -85,16 +81,16 @@ class _TraceHeadState extends State<TraceHead> {
     final row = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (widget.live) TurningArc(size: 13 * k) else chevron,
-        SizedBox(width: (widget.live ? 9 : 6) * k),
+        if (widget.live) TurningArc(size: 12 * k) else chevron,
+        SizedBox(width: (widget.live ? 7 : 5) * k),
         if (widget.live) ...[
           for (final (index, child) in widget.children.indexed)
-            if (index == 0) Flexible(child: child) else ...[SizedBox(width: 11 * k), child],
-          SizedBox(width: 6 * k),
+            if (index == 0) Flexible(child: child) else ...[SizedBox(width: 9 * k), child],
+          SizedBox(width: 5 * k),
           chevron,
         ] else
           Flexible(
-            child: Wrap(spacing: 11 * k, children: widget.children),
+            child: Wrap(spacing: 9 * k, children: widget.children),
           ),
       ],
     );
@@ -125,7 +121,7 @@ class _TraceHeadState extends State<TraceHead> {
                   onTap: widget.onToggle,
                   child: AnimatedContainer(
                     duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TapMotion.fast,
-                    constraints: BoxConstraints(minHeight: touch ? 42 : 28 * k),
+                    constraints: BoxConstraints(minHeight: _lineHeight(context)),
                     padding: EdgeInsets.symmetric(horizontal: 8 * k),
                     decoration: BoxDecoration(
                       color: _hover && !touch ? c.muted : c.muted.withValues(alpha: 0),
@@ -158,13 +154,13 @@ class DoingLine extends StatelessWidget {
       label: label,
       excludeSemantics: true,
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: UiScale.touchOf(context) ? 36 : 28 * k),
+        constraints: BoxConstraints(minHeight: _lineHeight(context)),
         child: Row(
           children: [
-            TurningArc(size: 13 * k),
-            SizedBox(width: 9 * k),
+            TurningArc(size: 12 * k),
+            SizedBox(width: 7 * k),
             for (final (index, child) in children.indexed)
-              if (index == 0) Flexible(child: child) else ...[SizedBox(width: 11 * k), child],
+              if (index == 0) Flexible(child: child) else ...[SizedBox(width: 9 * k), child],
           ],
         ),
       ),
@@ -207,7 +203,7 @@ class NextWaitingLine extends StatelessWidget {
                     '下一个待处理：$title',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: traceText(context, color: color),
+                    style: codaText(context, color: color),
                   ),
                 ),
               ],
@@ -219,153 +215,51 @@ class NextWaitingLine extends StatelessWidget {
   }
 }
 
-/// 逐條記錄的那一塊：淡底、細邊，往外多出 16（手機 12），讓裡面的字跟正文在同一條左緣上。
+/// 逐條記錄的那一塊：淡底、細邊，往外多出 16（手機 12），讓裡面的圖示跟正文在同一條左緣上。
 class TracePanel extends StatelessWidget {
-  const TracePanel({super.key, this.top = 4, required this.children});
+  const TracePanel({super.key, this.running = false, required this.child});
 
-  final List<Widget> children;
+  /// 裡面有還在執行的步驟：左邊是一條 3px 的強調色。
+  final bool running;
 
-  /// 上面留多少（CSS 像素）：接在 [TraceHead] 下面時手機少留一些，那一行自己已經比字高。
-  final double top;
+  /// 步驟清單，每一列自己左右各有 6 的內距。
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
     final out = chatOutset(context);
-    // 自己的內距扣掉每一列的 8（滑過的淡灰底）與 1px 的邊。
     return Outset.sides(
       out,
       child: Container(
-        margin: EdgeInsets.fromLTRB(0, top * k, 0, 8 * k),
-        padding: EdgeInsets.symmetric(horizontal: out - 9 * k, vertical: 7 * k),
+        margin: const EdgeInsets.fromLTRB(0, 4, 0, 2),
         decoration: BoxDecoration(
           color: sunkOf(c),
-          border: Border.all(color: c.border, width: k),
+          border: Border.all(color: c.border),
           borderRadius: BorderRadius.circular(TapSizes.radiusMd),
         ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
-      ),
-    );
-  }
-}
-
-/// 記錄裡的一列：動詞、對象、結果、用時。[tools] 是「预览」「标注」：電腦上滑過那一列才出現，放在用時那一欄的左邊，出現
-/// 時結果不會移動；手機一直看得到。
-class TraceRow extends StatefulWidget {
-  const TraceRow({
-    super.key,
-    required this.verb,
-    required this.content,
-    this.verbColor,
-    this.strong = false,
-    this.result,
-    this.time,
-    this.tools = const [],
-    this.onTap,
-    this.expanded,
-  });
-
-  /// 記錄裡明細往右讓出多少：對齊對象那一欄（動詞的寬加間隔）。
-  static double detailIndent(BuildContext context) => (UiScale.mobileOf(context) ? 8 : 8 + 28 + 10) * cssPx(context);
-
-  final String verb;
-  final Color? verbColor;
-  final bool strong;
-  final Widget content;
-  final Widget? result;
-  final Widget? time;
-  final List<Widget> tools;
-
-  /// 不能展開時是 null。
-  final VoidCallback? onTap;
-  final bool? expanded;
-
-  @override
-  State<TraceRow> createState() => _TraceRowState();
-}
-
-class _TraceRowState extends State<TraceRow> {
-  var _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
-    final touch = UiScale.touchOf(context);
-    final radius = TapSizes.radiusXs * 6 / 5;
-    final onTap = widget.onTap;
-    final row = Row(
-      children: [
-        // 一列是一顆按鈕，自己一個節點、名稱是這一列的字；右邊的「预览」是另外的按鈕，不包在裡面。
-        Expanded(
-          child: FocusTap(
-            onTap: onTap,
-            radius: radius,
-            child: Semantics(
-              container: true,
-              button: true,
-              enabled: onTap != null,
-              expanded: onTap == null ? null : widget.expanded,
-              child: NoSelectTap(
-                onTap: onTap,
-                child: Container(
-                  constraints: BoxConstraints(minHeight: touch ? 36 : 27 * k),
-                  padding: EdgeInsets.only(left: 8 * k),
-                  child: Row(
-                    children: [
-                      ConstrainedBox(
-                        constraints: BoxConstraints(minWidth: 28 * k),
-                        child: Text(
-                          widget.verb,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: traceText(
-                            context,
-                            color: widget.verbColor ?? c.fg2,
-                            weight: widget.strong ? FontWeight.w500 : FontWeight.w400,
-                          ),
-                        ),
-                      ),
-                      SizedBox(width: 10 * k),
-                      Expanded(child: widget.content),
-                      if (widget.result case final result?) ...[SizedBox(width: 10 * k), result],
-                    ],
-                  ),
-                ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(innerRadius(TapSizes.radiusMd, 1)),
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              // 內距扣掉每一列的 6 與 1px 的邊。
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: out - 7, vertical: UiScale.mobileOf(context) ? 4 : 5),
+                child: child,
               ),
-            ),
+              if (running)
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 3 * k,
+                  child: IgnorePointer(child: ColoredBox(color: c.brand)),
+                ),
+            ],
           ),
         ),
-        ConstrainedBox(
-          constraints: BoxConstraints(minWidth: (UiScale.mobileOf(context) ? 56 : 76) * k),
-          child: Padding(
-            padding: EdgeInsets.only(right: 8 * k),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (widget.tools.isNotEmpty)
-                  HoverReveal(
-                    shown: _hover || touch,
-                    child: Row(mainAxisSize: MainAxisSize.min, children: widget.tools),
-                  ),
-                if (widget.time case final time?) ...[SizedBox(width: 6 * k), time],
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: _hover && !touch && (onTap != null || widget.tools.isNotEmpty) ? c.muted : null,
-          borderRadius: BorderRadius.circular(radius),
-        ),
-        child: row,
       ),
     );
   }

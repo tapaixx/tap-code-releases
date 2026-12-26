@@ -99,7 +99,7 @@ void main() {
       expect(fold.top - chat.top, closeTo(46 + 32 + 8 - 5, 0.1));
     });
 
-    testWidgets('電腦：清單上面留 14，收起來的過程從 12 開始（固定的 CSS 像素，乘 desktopPx）', (tester) async {
+    testWidgets('電腦：清單上面留 14，收起來的過程從 9 開始（固定的 CSS 像素，乘 desktopPx）', (tester) async {
       tester.view.physicalSize = const Size(1280, 860);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -107,7 +107,7 @@ void main() {
       await tester.pumpAndSettle();
       final chat = tester.getRect(find.byKey(const ValueKey('chat')));
       final fold = tester.getRect(find.bySemanticsLabel(RegExp('^步骤：')).first);
-      expect(fold.top - chat.top, closeTo(14 - 2, 0.1));
+      expect(fold.top - chat.top, closeTo(14 - 5, 0.1));
     });
   });
 

@@ -92,7 +92,7 @@ void main() {
         SemanticsActionEvent(type: SemanticsAction.tap, nodeId: node().id, viewId: tester.view.viewId),
       );
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.byType(TraceRow), findsWidgets);
+      expect(find.byType(TracePanel), findsOneWidget);
       expect(node().getSemanticsData().flagsCollection.isExpanded, Tristate.isTrue);
       handle.dispose();
     });
@@ -184,14 +184,14 @@ void main() {
     });
   });
 
-  testWidgets('展開的記錄：增減行數、通過與失敗各寫各的，用時靠右成一欄；太短的不寫用時', (tester) async {
+  testWidgets('展開的記錄：增減行數與用時寫在右邊，沒過的命令標「失败」；太短的不寫用時', (tester) async {
     await _desktop(tester);
     await _show(tester, _chat(_round()), desk: true);
     await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 400));
     // 兩次測試是一組命令：點了展開才逐條列出。
-    if (find.text('2 条命令').evaluate().isNotEmpty && find.text('npm test', findRichText: true).evaluate().isEmpty) {
-      await tester.tap(find.text('2 条命令'));
+    if (find.text('运行了 2 条命令').evaluate().isNotEmpty && find.text('npm test', findRichText: true).evaluate().isEmpty) {
+      await tester.tap(find.text('运行了 2 条命令'));
       await tester.pump(const Duration(milliseconds: 400));
     }
     final panel = find.byType(TracePanel);
@@ -204,15 +204,45 @@ void main() {
       tester.widget<Text>(find.descendant(of: panel, matching: find.text('−1'))).style?.color,
       TapColors.light.destructive,
     );
-    expect(inside('12 项通过'), findsOneWidget);
-    expect(inside('1 项未通过'), findsOneWidget);
-    final failTime = tester.getRect(inside('14s'));
-    final passTime = tester.getRect(inside('12s'));
-    expect(failTime.right, closeTo(passTime.right, 0.01));
+    expect(inside('1 条失败'), findsOneWidget);
+    expect(find.descendant(of: panel, matching: find.bySemanticsLabel('失败')), findsOneWidget);
+    expect(inside('12s'), findsOneWidget);
     expect(panel.evaluate().length, 1);
     // 讀檔 40ms、編輯 60ms：不寫用時，也不估算。
     expect(find.descendant(of: panel, matching: find.textContaining('ms')), findsNothing);
     expect(find.descendant(of: panel, matching: find.text('0s')), findsNothing);
+  });
+
+  group('記錄裡的思考', () {
+    List<TranscriptEvent> thinking(String text) => [
+      UserEvent(uuid: 'u1', at: _at(9, 5), text: '修正侧栏的排序'),
+      ToolEvent(uuid: 't1', at: _at(9, 5, 2), id: 'a', name: 'Read', summary: 'lib/first.dart'),
+      ResultEvent(uuid: 'r1', at: _at(9, 5, 3), id: 'a', ok: true, text: 'ok'),
+      ThinkingEvent(uuid: 'h1', at: _at(9, 5, 4), text: text),
+      AssistantEvent(uuid: 'a1', at: _at(9, 5, 10), text: '已修正。'),
+      TurnEvent(at: _at(9, 5, 11), ms: 11000),
+    ];
+    Future<void> open(WidgetTester tester, String text, {required bool desk}) async {
+      desk ? await _desktop(tester) : await phone(tester);
+      await _show(tester, _chat(thinking(text)), desk: desk);
+      await tester.tap(traceButton());
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('電腦：一句話的寫在「思考」後面，跟它同一行；分段的直接顯示內容', (tester) async {
+      await open(tester, '先看现有的排序写法。', desk: true);
+      expect(tester.getRect(find.text('先看现有的排序写法。')).center.dy, closeTo(tester.getRect(find.text('思考')).center.dy, 2));
+      await tester.pumpWidget(const SizedBox());
+      await open(tester, '**排序写法**\n\n按最近的动静排列。', desk: true);
+      final body = find.textContaining('按最近的动静排列', findRichText: true);
+      expect(tester.getRect(body.first).top, greaterThan(tester.getRect(find.text('思考')).bottom - 1));
+    });
+
+    testWidgets('手機：先收成一行，標題不帶 Markdown 的記號', (tester) async {
+      await open(tester, '**排序写法**\n\n按最近的动静排列。', desk: false);
+      expect(find.text('排序写法'), findsOneWidget);
+      expect(find.textContaining('按最近的动静排列', findRichText: true), findsNothing);
+    });
   });
 
   testWidgets('一輪裡有好幾段（中間有說明）：展開後是一塊連續的記錄，說明隔在中間照原本的順序', (tester) async {
@@ -339,14 +369,14 @@ void main() {
     expect(untested, closeTo(tested, 1));
   });
 
-  testWidgets('手機：步驟那一行與輪末的每一顆按鈕都佔 42 高，貼著上下緣點也有反應', (tester) async {
+  testWidgets('手機：輪末的每一顆按鈕佔 42 高；步驟那一行 28 高，貼著上下緣點也有反應', (tester) async {
     await phone(tester);
     await _show(tester, _chat(_round()));
     for (final name in ['复制这一轮的回复', '测试 12 项通过，查看结果', '这一轮新增 2 行、删除 1 行，查看改动']) {
       expect(tester.getRect(find.bySemanticsLabel(name)).height, greaterThanOrEqualTo(42), reason: name);
     }
     final line = tester.getRect(traceButton());
-    expect(line.height, greaterThanOrEqualTo(42));
+    expect(line.height, closeTo(28, 0.01));
     await tester.tapAt(Offset(line.left + 20, line.top + 1));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(TracePanel), findsOneWidget);

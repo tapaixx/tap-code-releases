@@ -17,11 +17,10 @@ import 'package:tap_code/state/transcript_feed.dart';
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/theme/theme_sizes.dart' show ThemeMetrics, ThemeMetricsScope;
 import 'package:tap_code/ui/code_tones.dart' show codeTones;
-import 'package:tap_code/ui/controls.dart' show mix;
+import 'package:tap_code/ui/controls.dart' show Spinner, mix;
 import 'package:tap_code/ui/icon.dart';
 import 'package:tap_code/ui/key_focus.dart' show FocusTap;
 import 'package:tap_code/ui/markdown.dart' show MarkdownView;
-import 'package:tap_code/ui/turning_arc.dart' show TurningArc;
 import 'package:tap_code/logic/view_prefs.dart' show ViewPrefsData;
 import 'package:tap_code/logic/yarn.dart' show WeaveDyes;
 import 'package:tap_code/ui/view_prefs.dart' show ViewPrefs;
@@ -184,10 +183,10 @@ void _near(Color color, String hex) {
   }
 }
 
-/// 「3 条命令」那一列裡的圖示（小箭頭）。
+/// 「运行了 3 条命令」那一列裡的圖示（命令的圖示、轉圈裡的圖示、小箭頭）。
 Iterable<TapIconView> _groupIcons(WidgetTester tester) => tester.widgetList<TapIconView>(
   find.descendant(
-    of: find.ancestor(of: find.text('3 条命令'), matching: find.byType(Row)).first,
+    of: find.ancestor(of: find.text('运行了 3 条命令'), matching: find.byType(Row)).first,
     matching: find.byType(TapIconView),
   ),
 );
@@ -381,15 +380,15 @@ void main() {
     await tester.pumpWidget(wrap(live(run()), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
     // 進行中也先收成一行，寫目前的動作；點了才展開。
-    expect(find.text('2 条命令'), findsNothing);
+    expect(find.text('运行了 2 条命令'), findsNothing);
     expect(find.descendant(of: traceHead(), matching: find.textContaining('npm test --silent')), findsOneWidget);
     await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 500));
     expect(traceHead('运行 2'), findsOneWidget);
-    expect(find.text('2 条命令'), findsOneWidget);
+    expect(find.text('运行了 2 条命令'), findsOneWidget);
     // 工作中最新的一組預設展開（一條一列）；點了收起，那一列才寫最後一條。
     expect(find.text('npm ci'), findsOneWidget);
-    await tester.tap(find.text('2 条命令'));
+    await tester.tap(find.text('运行了 2 条命令'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('npm ci'), findsNothing);
     final line = lineOf(tester, 'npm test --silent');
@@ -412,7 +411,7 @@ void main() {
       if (brightness == Brightness.light) {
         await expectLater(find.byType(Conversation), matchesGoldenFile('goldens/steps_group_${brightness.name}.png'));
       }
-      await tester.tap(find.text('3 条命令'));
+      await tester.tap(find.text('运行了 3 条命令'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('检查代码风格'));
       await tester.pumpAndSettle();
@@ -435,7 +434,7 @@ void main() {
     }
   }
 
-  testWidgets('收著的「3 条命令」：後面寫每一條的說明，有失敗時寫「1 条失败」、小箭頭照舊是說明灰', (tester) async {
+  testWidgets('收著的「运行了 3 条命令」：後面寫每一條的說明，有失敗時寫「1 条失败」、小箭頭照舊是說明灰', (tester) async {
     await phone(tester);
     await tester.pumpWidget(wrap(view(Fixed(commandRound())), Brightness.light));
     await tester.pumpAndSettle();
@@ -444,7 +443,7 @@ void main() {
     // 做完的一組照預設收著：一條一條不列出來，那一列寫每一條的說明（`.step-desc.is-list`，放不下就省略）。
     expect(find.text('检查代码风格'), findsNothing);
     final list = tester.widget<Text>(find.text('检查代码风格、运行单元测试、构建前端'));
-    expect(list.style?.fontSize, 12.5);
+    expect(list.style?.fontSize, 10.6786);
     expect(list.style?.color, TapColors.light.mutedFg);
     expect(list.maxLines, 1);
     expect(list.overflow, TextOverflow.ellipsis);
@@ -461,7 +460,7 @@ void main() {
           .turns,
       0,
     );
-    await tester.tap(find.text('3 条命令'));
+    await tester.tap(find.text('运行了 3 条命令'));
     await tester.pumpAndSettle();
     // 展開：一條一列，那一列不再寫說明，小箭頭朝下。
     expect(find.text('检查代码风格'), findsOneWidget);
@@ -495,7 +494,7 @@ void main() {
     tester.semantics.tap(find.semantics.byLabel(head));
     await tester.pumpAndSettle();
     expect(node(head), isSemantics(isExpanded: true));
-    final group = RegExp('^运行\n3 条命令');
+    final group = RegExp('^运行了 3 条命令');
     expect(node(group), isSemantics(isButton: true, hasExpandedState: true, isExpanded: false, hasTapAction: true));
     tester.semantics.tap(find.semantics.byLabel(group));
     await tester.pumpAndSettle();
@@ -519,7 +518,7 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('沒有失敗的一組：小箭頭是說明灰；都沒寫說明時那一列只有「N 条命令」', (tester) async {
+  testWidgets('沒有失敗的一組：小箭頭是說明灰；都沒寫說明時那一列只有「运行了 N 条命令」', (tester) async {
     await phone(tester);
     final events = [
       UserEvent(uuid: 'u1', at: 1000, text: '装好依赖再跑测试'),
@@ -535,19 +534,19 @@ void main() {
     expect(tester.widget<TraceHead>(traceHead()).label, '步骤：运行 2');
     await tester.tap(traceButton());
     await tester.pumpAndSettle();
-    expect(find.text('2 条命令'), findsOneWidget);
+    expect(find.text('运行了 2 条命令'), findsOneWidget);
     expect(find.textContaining('条失败'), findsNothing);
     final caret = tester
         .widgetList<TapIconView>(
           find.descendant(
-            of: find.ancestor(of: find.text('2 条命令'), matching: find.byType(Row)).first,
+            of: find.ancestor(of: find.text('运行了 2 条命令'), matching: find.byType(Row)).first,
             matching: find.byType(TapIconView),
           ),
         )
         .singleWhere((icon) => icon.icon == TapIcon.chevronRight);
     expect(caret.color, TapColors.light.mutedFg);
-    // 對象那一欄只有「2 条命令」與小箭頭。
-    final row = tester.widget<Row>(find.ancestor(of: find.text('2 条命令'), matching: find.byType(Row)).first);
+    // 那一列只有命令的圖示、「运行了 2 条命令」與小箭頭。
+    final row = tester.widget<Row>(find.ancestor(of: find.text('运行了 2 条命令'), matching: find.byType(Row)).first);
     expect(row.children.whereType<Expanded>(), isEmpty);
   });
 
@@ -559,7 +558,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(traceButton());
       await tester.pumpAndSettle();
-      await tester.tap(find.text('3 条命令'));
+      await tester.tap(find.text('运行了 3 条命令'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('检查代码风格'));
       await tester.pumpAndSettle();
@@ -623,7 +622,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(find.text('3 条命令'));
+    await tester.tap(find.text('运行了 3 条命令'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('检查代码风格'), findsNothing);
     expect(find.text('构建前端'), findsOneWidget);
@@ -648,39 +647,34 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('還在跑的那一條：動詞加粗、右邊一個轉動的圓弧；組裡有一條失敗時只有失敗那一條的動詞是紅的', (tester) async {
+  testWidgets('還在跑的那一條：動詞與轉圈是強調色；組裡有一條失敗時也一樣（只有失敗那一條自己的圖示是紅的）', (tester) async {
     await phone(tester);
     const c = TapColors.light;
     // 只看對話清單裡的（工作膠囊另有自己的動畫）。
-    Iterable<TurningArc> arcs() => tester.widgetList<TurningArc>(
-      find.descendant(of: find.byType(CustomScrollView), matching: find.byType(TurningArc)),
-    );
-    // 每一條命令的動詞（第一個是命令組那一列的）。
-    List<(Color?, FontWeight?)> verbs() => [
-      for (final text in tester.widgetList<Text>(find.text('运行'))) (text.style?.color, text.style?.fontWeight),
-    ];
-    Future<void> show(List<TranscriptEvent> events) async {
-      await tester.pumpWidget(wrap(view(Fixed(events), live: true), Brightness.light));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(traceButton());
-      await tester.pump(const Duration(milliseconds: 500));
-    }
-
-    final plain = (c.fg2, FontWeight.w400), running = (c.fg2, FontWeight.w500);
-    await show(commandRound(live: true, at: _later));
-    expect(verbs(), [running, plain, (c.destructive, FontWeight.w500), running]);
-    // 整輪那一行、命令組、「构建前端」那一條各一個，顏色都一樣：組裡有一條失敗也不跟著變紅。
-    expect(arcs().map((arc) => arc.color), [null, null, null]);
+    Iterable<Spinner> spinners() =>
+        tester.widgetList<Spinner>(find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Spinner)));
+    await tester.pumpWidget(wrap(view(Fixed(commandRound(live: true, at: _later)), live: true), Brightness.light));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 500));
+    // 「构建前端」那一條的動詞「运行」（前兩條做完了，照常是 --fg-2）。
+    final verbs = tester.widgetList<Text>(find.text('运行')).map((text) => text.style?.color).toList();
+    expect(verbs, [c.fg2, c.fg2, c.brand]);
+    // 那一列的轉圈照字色（--fg-2），「构建前端」那一條是強調色：組裡有一條失敗也不跟著變紅。
+    expect(spinners().map((spinner) => spinner.color), [c.fg2, c.brand]);
     await tester.pumpWidget(const SizedBox());
-    // 沒有失敗：前兩條都是一般的樣子。
-    await show([
+    // 沒有失敗：那一列的轉圈照字色（--fg-2），還在跑的那一條是強調色。
+    final passing = [
       for (final event in commandRound(live: true, at: _later))
         event is ResultEvent && !event.ok
             ? ResultEvent(uuid: event.uuid, at: event.at, id: event.id, ok: true, text: '13 passed')
             : event,
-    ]);
-    expect(verbs(), [running, plain, plain, running]);
-    expect(arcs(), hasLength(3));
+    ];
+    await tester.pumpWidget(wrap(view(Fixed(passing), live: true), Brightness.light));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(spinners().map((spinner) => spinner.color), [c.fg2, c.brand]);
     await tester.pumpWidget(const SizedBox());
   });
 

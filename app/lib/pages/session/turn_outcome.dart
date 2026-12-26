@@ -27,6 +27,16 @@ String outcomeTests(RoundOutcome outcome) {
   };
 }
 
+/// 輪末那一行與「下一个待处理」的小字：說明灰，數字等寬。
+TextStyle codaText(BuildContext context, {Color? color}) {
+  final k = cssPx(context);
+  return TapText.sans(
+    12.5 * k,
+    height: 20 * k,
+    color: color ?? TapTheme.colorsOf(context).mutedFg,
+  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
+}
+
 /// 那一行裡可以點的文字：平常跟旁邊的字一樣大小，滑過才有淡灰底。左右各往外多出 6，字的位置跟不能點的一樣。
 class CodaLink extends StatefulWidget {
   const CodaLink({

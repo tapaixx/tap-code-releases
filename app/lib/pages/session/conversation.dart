@@ -17,7 +17,15 @@ import 'package:markdown/markdown.dart' as md;
 
 import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart' show SelectionArea, SelectionAreaState;
-import 'package:flutter/rendering.dart' show RenderParagraph, ScrollDirection, SelectionStatus;
+import 'package:flutter/rendering.dart'
+    show
+        BoxHitTestEntry,
+        BoxHitTestResult,
+        FlexParentData,
+        RenderFlex,
+        RenderParagraph,
+        ScrollDirection,
+        SelectionStatus;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -25,7 +33,7 @@ import 'package:flutter/widgets.dart';
 import '../../api/api.dart' show ApiError;
 import '../../api/models.dart' show BackgroundTask;
 import '../../logic/agent_kinds.dart' show cliOf;
-import '../../logic/away.dart' show AwaySummary, backgroundEnds, backgrounded, isTestCommand;
+import '../../logic/away.dart' show AwaySummary, backgroundEnds;
 import '../../logic/aside.dart' show cleanQuote;
 import '../../logic/chat_find.dart';
 import '../../logic/chat_image.dart' show ImageParts;
@@ -46,7 +54,7 @@ import '../../logic/view_prefs.dart' show columnInset;
 import '../../logic/work_dock.dart';
 import '../../logic/yarn.dart' show WeaveDyes;
 import '../../logic/turn_rail.dart';
-import '../../logic/turn_result.dart' show RoundOutcome, TestStatus, roundOutcome, testCounts, testLabel;
+import '../../logic/turn_result.dart' show RoundOutcome, TestStatus, roundOutcome, testLabel;
 import '../../logic/usage.dart' show formatUsd;
 import '../../platform/photo_album.dart'
     show canShareImage, saveImageActionLabel, saveImageToAlbumOrDisk, savedImageActionLabel, shareImageBytes;
@@ -86,7 +94,6 @@ import '../../ui/theme_part.dart';
 import '../../ui/theme_surface.dart' show surfaceDecoration;
 import '../../ui/title_tip.dart';
 import '../../ui/toast.dart' show showToast;
-import '../../ui/turning_arc.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/ui_scale.dart';
 import '../../ui/view_prefs.dart';
@@ -3444,35 +3451,30 @@ class _ConversationState extends State<Conversation> {
       math.max(0, (UiScale.mobileOf(context) ? 10 : 12) + _bottomMargin(before) + _topMargin(unit)) * _cssPx;
 
   /// 一個單位的上外距（CSS 像素）：每一輪從你的訊息開始，跟上一輪隔 44（手機 36；排第一的不隔，`:not(:first-child)`）；過程
-  /// （步驟、思考、收起的過程）上下各靠近 2；收尾列往上靠（[_turnTop]）。手機上步驟那一行佔 42 高才好點，靠近 5，字的位置
-  /// 不變。
+  /// （步驟、思考、收起的過程）上下各靠近 5；收尾列往上靠（[_turnTop]）。
   double _topMargin(_Unit unit, {bool first = false}) => unit.insert != null
       ? (first ? 0 : unit.insert!.gap)
       : switch (unit.type) {
           ItemType.user || ItemType.command => first ? 0 : (UiScale.mobileOf(context) ? 26 : 32),
-          ItemType.steps when !unit.open => _headMargin,
-          ItemType.steps || ItemType.thought => -2,
+          ItemType.steps || ItemType.thought => -5,
           ItemType.turn => _turnTop(unit),
-          null => _headMargin,
+          null => -5,
           _ => 0,
         };
 
-  /// 下外距：你的話下面多留一段（到步驟那一行 20、手機 16），一輪從哪裡開始才看得出來。
+  /// 下外距：你的話下面多留一段，一輪從哪裡開始才看得出來。
   double _bottomMargin(_Unit unit) => unit.insert != null
       ? 0
       : switch (unit.type) {
-          ItemType.user => UiScale.mobileOf(context) ? 8 : 10,
-          ItemType.steps || ItemType.thought => -2,
-          // 收起的過程（`.chat-work`）下面靠近 2；下面接著縮圖列（`.chat-fold-images`，另一項、沒有外距）時，單位的底是縮圖列，
+          ItemType.user => 6,
+          ItemType.steps || ItemType.thought => -5,
+          // 收起的過程（`.chat-work`）下面靠近 5；下面接著縮圖列（`.chat-fold-images`，另一項、沒有外距）時，單位的底是縮圖列，
           // 跟下一項照清單的間距隔開。
-          null => _foldImages(unit) ? 0 : _headMargin,
+          null => _foldImages(unit) ? 0 : -5,
           // 收尾列的按鈕在手機上 42 高，圖示的淡灰底仍是 36。
           ItemType.turn when _wideTargets => -3,
           _ => 0,
         };
-
-  /// 步驟那一行（[TraceHead]）的上下外距。
-  double get _headMargin => UiScale.touchOf(context) ? -5 : -2;
 
   /// 收起的過程底下接著一排縮圖（裡面工具讀到或寫入的圖）。
   bool _foldImages(_Unit unit) {
@@ -5655,7 +5657,7 @@ class _FoldRow extends StatelessWidget {
   /// 收起來之後的第一項（最後的回答）：標上它用的模型。
   final Item? answer;
 
-  /// 收起來時裡面工具讀到的圖（`.chat-fold-images`，網頁端是清單的下一項：隔清單的間距，扣掉那一列的下外距 2）。
+  /// 收起來時裡面工具讀到的圖（`.chat-fold-images`，網頁端是清單的下一項：隔清單的間距，扣掉那一列的下外距 5）。
   final Widget? images;
 
   /// 帶子的染色；null 是不織（見 [Conversation.weave]）。
@@ -5698,7 +5700,7 @@ class _FoldRow extends StatelessWidget {
     final woven = steps.length >= _Ribbon.least;
     if (images == null && !woven) return row;
     // 清單的間距（手機版 10、電腦版 12）扣掉那一行的下外距，縮圖列跟下面的回答隔得一樣遠。
-    final gap = (UiScale.mobileOf(context) ? 10 : 12) - (UiScale.touchOf(context) ? 5 : 2);
+    final gap = (UiScale.mobileOf(context) ? 10 : 12) - 5;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -5904,8 +5906,7 @@ class _Steps extends StatelessWidget {
     ];
     final entries = groupCommands(steps);
     final doing = live ? this.doing : null;
-    // 接在步驟那一行下面的東西離它多遠：手機上那一行佔 42 高，字下面本來就空著。
-    final under = !bare && UiScale.touchOf(context) ? 1.0 : 4.0;
+    final touch = UiScale.touchOf(context);
     final head = TraceHead(
       open: open,
       live: doing != null,
@@ -5933,58 +5934,62 @@ class _Steps extends StatelessWidget {
           if (open && canCollapse) _Shown(id: item.key, shown: heads, child: head) else head,
         if (open)
           TracePanel(
-            top: under,
-            children: [
-              for (final (index, entry) in entries.indexed)
-                switch (entry) {
-                  CommandGroup() => _CommandRun(
-                    entry: entry,
-                    live: live,
-                    // 這一輪還在做、這是最新的一組（正在跑或剛跑完、下一步還沒來）：先展開，像終端一樣看得到一條一條在跑什麼。
-                    latest: latestCommands(live: live, index: index, count: entries.length),
-                    kept: groups[entry.key],
-                    tools: tools,
-                    onTool: onTool,
-                    onToggle: (open) => onGroup(entry.key, open),
-                    mark: mark,
-                    onFileAt: onFileAt,
-                  ),
-                  SingleStep(:final step) => switch (step) {
-                    // 思考預設收成一行：記錄裡先看做了什麼，要看怎麼想的再點開。
-                    ThinkingStep() => _ThinkingRow(
-                      step,
-                      expanded: groups[step.key] ?? false,
-                      onExpand: (open) => onGroup(step.key, open),
-                      full: tools.contains(step.key),
-                      onToggleText: () => onTool(step.key),
-                      onFileAt: onFileAt,
-                    ),
-                    ToolStep() when agentTools.contains(step.name) => Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 8 * k, vertical: 3 * k),
-                      child: _SubagentCard(
-                        step: step,
-                        live: live,
-                        round: round,
-                        agent: agents[step.id],
-                        onOpen: onAgent,
-                      ),
-                    ),
-                    ToolStep() => _ToolRow(
-                      step: step,
+            running: summary.running > 0,
+            child: _StepListColumn(
+              overflowHit: touch,
+              spacing: touch ? 0 : 1,
+              children: [
+                for (final (index, entry) in entries.indexed)
+                  switch (entry) {
+                    CommandGroup() => _CommandRun(
+                      entry: entry,
                       live: live,
+                      // 這一輪還在做、這是最新的一組（正在跑或剛跑完、下一步還沒來）：先展開，像終端一樣看得到一條一條在跑什麼。
+                      latest: latestCommands(live: live, index: index, count: entries.length),
+                      kept: groups[entry.key],
                       tools: tools,
                       onTool: onTool,
+                      onToggle: (open) => onGroup(entry.key, open),
                       mark: mark,
                       onFileAt: onFileAt,
                     ),
+                    SingleStep(:final step) => switch (step) {
+                      // 手機先收成一行，縱向空間讓給正文與關鍵的步驟。
+                      ThinkingStep() => _ThinkingRow(
+                        step,
+                        expanded: groups[step.key] ?? (!mobile && !_briefThought(step.text)),
+                        onExpand: (open) => onGroup(step.key, open),
+                        full: tools.contains(step.key),
+                        onToggleText: () => onTool(step.key),
+                        onFileAt: onFileAt,
+                      ),
+                      ToolStep() when agentTools.contains(step.name) => Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        child: _SubagentCard(
+                          step: step,
+                          live: live,
+                          round: round,
+                          agent: agents[step.id],
+                          onOpen: onAgent,
+                        ),
+                      ),
+                      ToolStep() => _ToolRow(
+                        step: step,
+                        live: live,
+                        tools: tools,
+                        onTool: onTool,
+                        mark: mark,
+                        onFileAt: onFileAt,
+                      ),
+                    },
                   },
-                },
-            ],
+              ],
+            ),
           ),
         // 步驟收起來時，開子代理的那幾步照樣列出卡片（`.steps.subagent-strip`）：子代理是一大段工作，不該藏起來。
         if (!open && agentSteps.isNotEmpty)
           Padding(
-            padding: EdgeInsets.fromLTRB(0, under * k, 0, 4 * k),
+            padding: const EdgeInsets.fromLTRB(0, 4, 0, 2),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: (mobile ? 8 : 6) * k,
@@ -5994,11 +5999,7 @@ class _Steps extends StatelessWidget {
               ],
             ),
           ),
-        if (images != null)
-          Padding(
-            padding: EdgeInsets.only(top: open ? 4 : under),
-            child: images,
-          ),
+        if (images != null) Padding(padding: const EdgeInsets.only(top: 4), child: images),
       ],
     );
   }
@@ -6290,34 +6291,21 @@ String _toolVerb(ToolStep step) {
   return server.isEmpty ? 'MCP' : server;
 }
 
-/// 這一步的結果寫什麼：編輯寫增減行數、測試寫通過與沒通過的項數、放到後台的照寫、失敗的寫「失败」。其他工具沒有可以
-/// 照實寫的結果，留空。
-Widget? _stepResult(BuildContext context, ToolStep step) {
-  final c = TapTheme.colorsOf(context);
-  final result = step.result;
-  if (result == null) return null;
-  Widget say(String text, {Color? color}) =>
-      Text(text, maxLines: 1, softWrap: false, style: traceText(context, color: color));
-  final test = step.name == 'Bash' && isTestCommand((step.detail ?? '').isEmpty ? step.summary : step.detail!);
-  final counts = test ? testCounts(result.text) : null;
-  if (!result.ok) {
-    return say(counts != null && counts.failed > 0 ? '${counts.failed} 项未通过' : '失败', color: c.destructive);
-  }
-  if (backgrounded(result)) return say('后台运行');
-  if (counts != null && counts.passed > 0) return say('${counts.passed} 项通过');
-  final added = result.added ?? 0, removed = result.removed ?? 0;
-  if (!editTools.contains(step.name) || (added == 0 && removed == 0)) return null;
-  return Row(
-    mainAxisSize: MainAxisSize.min,
-    spacing: 6 * cssPx(context),
-    children: [
-      say('+$added', color: c.success),
-      say('−$removed', color: c.destructive),
-    ],
-  );
-}
+/// 步驟的圖示（web/src/Conversation.tsx 的 ICONS、iconFor）。
+TapIcon _toolIcon(String name) => switch (name) {
+  'Read' => TapIcon.fileText,
+  'Edit' || 'MultiEdit' || 'Write' || 'NotebookEdit' => TapIcon.filePen,
+  'Bash' || 'BashOutput' => TapIcon.squareTerminal,
+  'Grep' || 'WebSearch' => TapIcon.search,
+  'Glob' => TapIcon.folderSearch,
+  'WebFetch' => TapIcon.globe,
+  'Agent' || 'Task' => TapIcon.bot,
+  'Skill' => TapIcon.sparkles,
+  _ => name.startsWith('mcp__') ? TapIcon.puzzle : TapIcon.wrench,
+};
 
-/// 一個工具步驟（`.step-row`）：動詞、CLI 寫的說明與命令或路徑，右邊是結果與用時。還在跑的是轉動的圓弧與已經跑了多久。
+/// 一個工具步驟（`.step-row`）：圖示、動詞、CLI 寫的說明、摘要（等寬、淡一點），右邊是增刪行數或轉圈、失敗。還在跑的
+/// （`.step.is-running`）動詞與轉圈是強調色。
 class _ToolRow extends StatelessWidget {
   const _ToolRow({
     required this.step,
@@ -6340,8 +6328,13 @@ class _ToolRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
+    final dark = TapTheme.of(context).dark;
+    final touch = UiScale.touchOf(context);
     final result = step.result;
+    final mcp = step.name.startsWith('mcp__');
+    final label = mcp
+        ? (step.summary.split(' · ').first.isEmpty ? 'MCP' : step.summary.split(' · ').first)
+        : toolLabel(step.name);
     final summary = toolSummary(step);
     final isPathSummary = step.name != 'Bash' && hasPathSeparator(summary) && !summary.contains('\n');
     // 改動檔案的那一步（編輯、寫入）展開看這次的改動（網頁端 ToolRow 的 expandable 算 `result.diff`）。
@@ -6352,13 +6345,12 @@ class _ToolRow extends StatelessWidget {
         diff.isNotEmpty ||
         step.name == 'Bash' ||
         (step.detail ?? '').isNotEmpty;
-    final running = result == null && live;
-    final failed = result != null && !result.ok;
+    final state = result == null ? (live ? 'running' : 'unknown') : (result.ok ? 'done' : 'error');
     final spent = stepDurationMs(step);
-    final description = (step.description ?? '').isEmpty ? null : step.description!;
-    final text = traceText(context, color: c.fg);
-    // 有說明時命令是補充，用說明灰接在後面；沒有說明時它就是對象。
-    final code = traceCode(context, color: description == null ? c.fg : c.mutedFg);
+    final edit = editTools.contains(step.name);
+    final text = TapText.sans(11.1429, height: 15.0429, color: c.fg2);
+    final monoSummary = TapText.mono(10.2143, height: 13.7893, color: c.mutedFg);
+    final description = step.description;
     final open = tools.contains(step.key);
     // 搜尋中，展開後的命令、改動或結果有符合處就展開。
     final shown =
@@ -6377,88 +6369,201 @@ class _ToolRow extends StatelessWidget {
         file != null && files?.onAnnotate != null && RegExp(r'\.html?$', caseSensitive: false).hasMatch(file)
         ? () => files!.onAnnotate!(file, step.uuid, step.cwd)
         : null;
-    final said = description == null
-        ? null
-        : _findable(
-            context,
-            '${step.key}:d',
-            description,
-            text,
-            Text(description, maxLines: 1, overflow: TextOverflow.ellipsis, style: text),
-          );
-    // 搜尋中有符合處的說明、摘要整段換行顯示，標示才看得到（`.step-row.is-hit .step-summary`）。
-    final object = summary.isEmpty
-        ? null
-        : _findable(
-            context,
-            '${step.key}:s',
-            summary,
-            code,
-            spans: step.name == 'Bash' && description == null ? shellSpans(summary, c) : null,
-            isPathSummary
-                ? _MiddleEllipsisPath(summary, style: code)
-                : Text.rich(
-                    TextSpan(
-                      children: step.name == 'Bash' && description == null
-                          ? shellSpans(summary, c)
-                          : [TextSpan(text: summary)],
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: code,
-                  ),
-          );
-    final row = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final rowBg = switch (state) {
+      'running' => mix(c.brand, dark ? 0.15 : 0.08, const Color(0x00000000), space: MixSpace.oklab),
+      'error' => mix(c.destructive, dark ? 0.14 : 0.06, const Color(0x00000000), space: MixSpace.oklab),
+      _ => null,
+    };
+    final barColor = switch (state) {
+      'running' => c.brand,
+      'error' => c.destructive,
+      _ => null,
+    };
+    final iconColor = switch (state) {
+      'running' => c.brand,
+      'error' => c.destructive,
+      _ => c.mutedFg,
+    };
+    final labelColor = state == 'running' ? c.brand : null;
+    final row = _StepListColumn(
+      overflowHit: touch,
       children: [
-        TraceRow(
-          verb: _toolVerb(step),
-          verbColor: failed ? c.destructive : null,
-          strong: running || failed,
-          onTap: expandable ? () => onTool(step.key) : null,
-          expanded: shown,
-          // CLI 寫的說明（`.step-desc`）先寫完整，命令接在後面、佔掉剩下的寬度，放不下時先縮說明。
-          content: switch ((said, object)) {
-            (final said?, final object?) => LayoutBuilder(
-              builder: (context, box) => Row(
-                children: [
-                  ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: math.max(0, box.maxWidth - 50 * k)),
-                    child: said,
+        // 一列是一顆按鈕（網頁端的 `<button class="step-row">`：aria-expanded 寫展開與否，不能展開的是停用的），自己一個
+        // 節點、名稱是這一列的字。只靠 GestureDetector 時沒有按鈕與展開的語意：網頁版的語意層裡每一列都沒有
+        // aria-expanded，右邊有「失败」圖示的那一列連按鈕都不是（role=group）。
+        _StepLine(
+          preview: preview == null ? null : (label: '预览 $file', run: preview),
+          annotate: annotate == null ? null : (label: '标注 $file', run: annotate),
+          row: FocusTap(
+            onTap: expandable ? () => onTool(step.key) : null,
+            radius: TapSizes.radiusSm,
+            child: Semantics(
+              container: true,
+              button: true,
+              enabled: expandable,
+              expanded: expandable ? shown : null,
+              child: NoSelectTap(
+                behavior: HitTestBehavior.opaque,
+                onTap: expandable ? () => onTool(step.key) : null,
+                child: Container(
+                  constraints: BoxConstraints(minHeight: touch ? 26 : 22 * 13 / 14),
+                  padding: EdgeInsets.fromLTRB(barColor == null ? 6 : 4, 2, 6, 2),
+                  decoration: rowBg == null
+                      ? null
+                      : BoxDecoration(color: rowBg, borderRadius: BorderRadius.circular(TapSizes.radiusSm)),
+                  child: Row(
+                    children: [
+                      if (barColor != null) ...[
+                        Container(
+                          width: 2.5,
+                          height: 13,
+                          decoration: BoxDecoration(
+                            color: barColor,
+                            borderRadius: BorderRadius.circular(TapSizes.radiusPill),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                      ],
+                      TapIconView(_toolIcon(step.name), size: 13, color: iconColor),
+                      const SizedBox(width: 6),
+                      Text(
+                        label,
+                        style: text.copyWith(
+                          fontWeight: state == 'running' || state == 'error' ? FontWeight.w600 : FontWeight.w500,
+                          color: labelColor,
+                        ),
+                      ),
+                      // CLI 寫的說明（`.step-desc`）先寫完整，命令淡一點接在後面、佔掉剩下的寬度（`.step-summary.is-secondary`：
+                      // flex 1 1 0，至少 3 個字寬），放不下時先縮說明；右邊的轉圈、失敗貼著右緣。搜尋中有符合處的說明、摘要整段
+                      // 換行顯示，標示才看得到（`.step-row.is-hit .step-summary`）。
+                      if (description != null && description.isNotEmpty || summary.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: switch ((
+                            description != null && description.isNotEmpty
+                                ? _findable(
+                                    context,
+                                    '${step.key}:d',
+                                    description,
+                                    text,
+                                    Text(description, maxLines: 1, overflow: TextOverflow.ellipsis, style: text),
+                                  )
+                                : null,
+                            summary.isNotEmpty
+                                ? _findable(
+                                    context,
+                                    '${step.key}:s',
+                                    summary,
+                                    monoSummary,
+                                    spans: step.name == 'Bash' ? shellSpans(summary, c) : null,
+                                    isPathSummary
+                                        ? _MiddleEllipsisPath(summary, style: monoSummary)
+                                        : Text.rich(
+                                            TextSpan(
+                                              children: step.name == 'Bash'
+                                                  ? shellSpans(summary, c)
+                                                  : [TextSpan(text: summary)],
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: monoSummary,
+                                          ),
+                                  )
+                                : null,
+                          )) {
+                            (final said?, final command?) => LayoutBuilder(
+                              builder: (context, box) => Row(
+                                children: [
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(maxWidth: math.max(0, box.maxWidth - 6 - 3 * 10.2143)),
+                                    child: said,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(child: Opacity(opacity: 0.75, child: command)),
+                                ],
+                              ),
+                            ),
+                            (final said?, null) => said,
+                            (null, final command?) => command,
+                            (null, null) => const SizedBox.shrink(),
+                          },
+                        ),
+                      ] else
+                        const Spacer(),
+                      if (edit &&
+                          result != null &&
+                          result.ok &&
+                          ((result.added ?? 0) > 0 || (result.removed ?? 0) > 0)) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '+${result.added ?? 0}',
+                          style: TapText.sans(
+                            10.2143,
+                            weight: FontWeight.w500,
+                            color: c.success,
+                          ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          '−${result.removed ?? 0}',
+                          style: TapText.sans(
+                            10.2143,
+                            weight: FontWeight.w500,
+                            color: c.destructive,
+                          ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                        ),
+                      ],
+                      if (state == 'done' && spent != null && spent >= 1000) ...[
+                        const SizedBox(width: 6),
+                        ExcludeSemantics(
+                          child: Text(
+                            duration(spent),
+                            style: TapText.sans(
+                              10.2143,
+                              height: 13.7893,
+                              color: c.mutedFg,
+                            ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                          ),
+                        ),
+                      ],
+                      if (state == 'running') ...[
+                        if (step.at case final at?)
+                          ExcludeSemantics(
+                            child: TraceElapsed(
+                              since: at,
+                              builder: (context, text) => Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: Text(
+                                  text,
+                                  style: TapText.sans(
+                                    10.2143,
+                                    height: 13.7893,
+                                    weight: FontWeight.w500,
+                                    color: c.brand,
+                                  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                                ),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(width: 6),
+                        Semantics(
+                          label: '执行中',
+                          child: Spinner(size: 14, color: c.brand),
+                        ),
+                      ],
+                      if (state == 'error') ...[
+                        const SizedBox(width: 6),
+                        Semantics(
+                          label: '失败',
+                          child: TapIconView(TapIcon.circleAlert, size: 14, stroke: 2, color: c.destructive),
+                        ),
+                      ],
+                    ],
                   ),
-                  SizedBox(width: 10 * k),
-                  Expanded(child: object),
-                ],
+                ),
               ),
             ),
-            (final said?, null) => said,
-            (null, final object?) => object,
-            (null, null) => const SizedBox.shrink(),
-          },
-          result: _stepResult(context, step),
-          tools: [
-            if (preview != null) _StepButton(icon: TapIcon.eye, tip: '预览', label: '预览 $file', onTap: preview),
-            if (annotate != null)
-              _StepButton(icon: TapIcon.mousePointerClick, tip: '标注', label: '标注 $file', onTap: annotate),
-          ],
-          time: running
-              ? Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 6 * k,
-                  children: [
-                    if (step.at case final at?)
-                      ExcludeSemantics(
-                        child: TraceElapsed(since: at, builder: (context, text) => _stepTime(context, text)),
-                      ),
-                    Semantics(
-                      label: '执行中',
-                      child: TurningArc(size: 12 * k),
-                    ),
-                  ],
-                )
-              : spent != null && spent >= 100
-              ? ExcludeSemantics(child: _stepTime(context, duration(spent)))
-              : null,
+          ),
         ),
         if (shown)
           _StepDetail(
@@ -6479,14 +6584,6 @@ class _ToolRow extends StatelessWidget {
   }
 }
 
-/// 記錄裡每一步的用時（`[data-part="time"]`，`.steps-time`）。
-Widget _stepTime(BuildContext context, String text) => Text(
-  PartText.text(_timePart(context), text),
-  maxLines: 1,
-  softWrap: false,
-  style: PartText.style(_timePart(context), traceText(context)),
-);
-
 /// 讀寫檔案的工具（網頁端 Conversation.tsx 的 FILE_TOOLS）：摘要是路徑，可以預覽。
 const _fileTools = {'Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'};
 
@@ -6505,12 +6602,144 @@ class StepFiles extends InheritedWidget {
       (oldWidget.onPreview == null) != (onPreview == null) || (oldWidget.onAnnotate == null) != (onAnnotate == null);
 }
 
-/// 記錄那一列右邊的「预览」「标注」：只有圖示（名稱在滑過的說明與讀屏標籤裡），24 見方；手機熱區 42。
+/// 有「预览」「标注」的那一列（`.step-line`）：步驟本身撐滿剩下的寬，後面是兩顆小按鈕（`.step-preview`：24×縮放高、左邊多 2、
+/// 左右 7、圖示 13 接字隔 4，品牌色的字；滑鼠移上去是品牌色薄染的底）。都沒有時就是那一列本身。
+class _StepLine extends StatelessWidget {
+  const _StepLine({required this.row, this.preview, this.annotate});
+
+  final Widget row;
+  final ({String label, VoidCallback run})? preview;
+  final ({String label, VoidCallback run})? annotate;
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = this.preview;
+    final annotate = this.annotate;
+    if (preview == null && annotate == null) return row;
+    final touch = UiScale.touchOf(context);
+    return _StepOverflowRow(
+      overflowHit: touch,
+      children: [
+        Expanded(child: row),
+        if (preview != null) _StepButton(icon: TapIcon.eye, text: '预览', label: preview.label, onTap: preview.run),
+        if (annotate != null)
+          _StepButton(icon: TapIcon.mousePointerClick, text: '标注', label: annotate.label, onTap: annotate.run),
+      ],
+    );
+  }
+}
+
+/// 步驟清單的直向容器：觸控時先嚴格依各列自身排版範圍命中，避免相鄰列互搶點擊；
+/// 無任何列承接時再向下外擴 5px 交給列右側「预览」「标注」的 [TouchHitPad]（維持 36px 觸控高度）。
+class _StepListColumn extends Flex {
+  const _StepListColumn({required this.overflowHit, super.spacing, super.children})
+    : super(direction: Axis.vertical, mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch);
+
+  final bool overflowHit;
+
+  @override
+  RenderFlex createRenderObject(BuildContext context) => _RenderStepListColumn(
+    overflowHit: overflowHit,
+    spacing: spacing,
+    textDirection: getEffectiveTextDirection(context),
+  );
+
+  @override
+  void updateRenderObject(BuildContext context, covariant _RenderStepListColumn renderObject) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.overflowHit = overflowHit;
+  }
+}
+
+class _RenderStepListColumn extends RenderFlex {
+  _RenderStepListColumn({required this.overflowHit, super.spacing, super.textDirection})
+    : super(direction: Axis.vertical, mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch);
+
+  bool overflowHit;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (!hasSize) return false;
+    if (size.contains(position)) {
+      RenderBox? child = lastChild;
+      while (child != null) {
+        final parentData = child.parentData! as FlexParentData;
+        final local = position - parentData.offset;
+        if (child.size.contains(local)) {
+          final isHit = result.addWithPaintOffset(
+            offset: parentData.offset,
+            position: position,
+            hitTest: (BoxHitTestResult res, Offset transformed) => child!.hitTest(res, position: transformed),
+          );
+          if (isHit) {
+            result.add(BoxHitTestEntry(this, position));
+            return true;
+          }
+        }
+        child = parentData.previousSibling;
+      }
+    }
+    if (overflowHit &&
+        position.dx >= 0 &&
+        position.dx <= size.width &&
+        position.dy >= -5 &&
+        position.dy <= size.height + 5) {
+      if (defaultHitTestChildren(result, position: position)) {
+        result.add(BoxHitTestEntry(this, position));
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+/// 帶「预览」「标注」按鈕的單列容器：觸控時允許落在列上下 5px 內的點擊繼續傳遞給按鈕外層的 [TouchHitPad]。
+class _StepOverflowRow extends Flex {
+  const _StepOverflowRow({required this.overflowHit, super.children})
+    : super(direction: Axis.horizontal, mainAxisSize: MainAxisSize.max);
+
+  final bool overflowHit;
+
+  @override
+  RenderFlex createRenderObject(BuildContext context) =>
+      _RenderStepOverflowRow(overflowHit: overflowHit, textDirection: getEffectiveTextDirection(context));
+
+  @override
+  void updateRenderObject(BuildContext context, covariant _RenderStepOverflowRow renderObject) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.overflowHit = overflowHit;
+  }
+}
+
+class _RenderStepOverflowRow extends RenderFlex {
+  _RenderStepOverflowRow({required this.overflowHit, super.textDirection})
+    : super(direction: Axis.horizontal, mainAxisSize: MainAxisSize.max);
+
+  bool overflowHit;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (!hasSize) return false;
+    if (size.contains(position)) return super.hitTest(result, position: position);
+    if (overflowHit &&
+        position.dx >= 0 &&
+        position.dx <= size.width &&
+        position.dy >= -5 &&
+        position.dy <= size.height + 5) {
+      if (defaultHitTestChildren(result, position: position)) {
+        result.add(BoxHitTestEntry(this, position));
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
 class _StepButton extends StatefulWidget {
-  const _StepButton({required this.icon, required this.tip, required this.label, required this.onTap});
+  const _StepButton({required this.icon, required this.text, required this.label, required this.onTap});
 
   final TapIcon icon;
-  final String tip;
+  final String text;
   final String label;
   final VoidCallback onTap;
 
@@ -6526,35 +6755,53 @@ class _StepButtonState extends State<_StepButton> {
     final c = TapTheme.colorsOf(context);
     final touch = UiScale.touchOf(context);
     final k = cssPx(context);
-    return TitleTip(
-      message: widget.tip,
-      child: FocusTap(
-        onTap: widget.onTap,
-        radius: TapSizes.radiusXs * 6 / 5 * k,
-        unit: k,
-        child: Semantics(
-          button: true,
-          container: true,
-          label: widget.label,
+    // 滑過的品牌色薄染只給滑鼠（`.step-preview:hover`）。
+    final lit = _hover && !touch;
+    // 觸控視覺高 26px 不撐高步驟列，由外層 TouchHitPad 維持 36px 命中熱區。
+    return TouchHitPad(
+      minWidth: touch ? 36 : 0,
+      minHeight: touch ? 36 : 0,
+      enabled: touch,
+      child: Padding(
+        padding: EdgeInsets.only(left: 2 * k),
+        child: FocusTap(
           onTap: widget.onTap,
-          excludeSemantics: true,
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            onEnter: (_) => setState(() => _hover = true),
-            onExit: (_) => setState(() => _hover = false),
-            child: NoSelectTap(
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.onTap,
-              child: Container(
-                // 手機直接跟那一列一樣高（36）：兩顆緊鄰，往外擴的命中範圍會被那一列擋住、也會搶到旁邊那一顆。
-                width: (touch ? 34 : 24) * k,
-                height: (touch ? 36 : 24) * k,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: _hover && !touch ? c.bg : null,
-                  borderRadius: BorderRadius.circular(TapSizes.radiusXs * 6 / 5 * k),
+          radius: TapSizes.radiusXs * 6 / 5 * k,
+          unit: k,
+          child: Semantics(
+            button: true,
+            container: true,
+            label: widget.label,
+            excludeSemantics: true,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              onEnter: (_) => setState(() => _hover = true),
+              onExit: (_) => setState(() => _hover = false),
+              child: NoSelectTap(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onTap,
+                child: AnimatedContainer(
+                  duration: TapMotion.fast,
+                  height: touch ? 26 : 24 * 13 / 14,
+                  padding: EdgeInsets.symmetric(horizontal: 7 * k),
+                  decoration: BoxDecoration(
+                    color: lit ? c.brandSoft : null,
+                    borderRadius: BorderRadius.circular(TapSizes.radiusXs * 6 / 5 * k),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 4 * k,
+                    children: [
+                      TapIconView(widget.icon, size: 13 * k, color: c.brand),
+                      Text(
+                        widget.text,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TapText.sans(11.1429, height: 15.0429, weight: FontWeight.w500, color: c.brand),
+                      ),
+                    ],
+                  ),
                 ),
-                child: TapIconView(widget.icon, size: (touch ? 15 : 14) * k, color: _hover ? c.fg : c.mutedFg),
               ),
             ),
           ),
@@ -6573,7 +6820,7 @@ String? _stepProse(ToolStep step) {
   return toolDetail(step) == null && long(summary) ? summary : null;
 }
 
-/// 展開的工具步驟（`.step-detail`：電腦上對齊對象那一欄、手機往左靠把寬度讓給改動與輸出，每一塊隔 6）：完整說明、命令或參數、
+/// 展開的工具步驟（`.step-detail`：電腦上對齊動詞、手機往左靠把寬度讓給改動與輸出，每一塊隔 6）：完整說明、命令或參數、
 /// 這次的改動（DiffView）、結果；桌面端保留「预览文件」按鈕，行動端由步驟行尾端「预览」統一提供。
 class _StepDetail extends StatelessWidget {
   const _StepDetail(this.step, {required this.tools, required this.onTool, this.onPreview, this.onFileAt});
@@ -6682,7 +6929,7 @@ class _StepDetail extends StatelessWidget {
         ),
     ];
     return Padding(
-      padding: EdgeInsets.fromLTRB(TraceRow.detailIndent(context), 3 * k, 8 * k, 8 * k),
+      padding: EdgeInsets.fromLTRB(UiScale.mobileOf(context) ? 4 : 19 * k, 3 * k, 0, 6 * k),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -6852,9 +7099,9 @@ class _StepText extends StatelessWidget {
   }
 }
 
-/// 連續執行的幾條命令（CommandGroup）：收起來是「N 条命令」，後面寫每一條在做什麼（CLI 寫的說明，放不下就省略；還在跑時
-/// 寫最後一條）。展開後一條一列，左邊一條細線（`.steps.is-nested`）。工作中最新的一組（[latest]）沒點過時展開，這一輪往下做
-/// 了別的、做完了就收起；點過的照你點的（[kept]）。
+/// 連續執行的幾條命令（CommandGroup）：收起來是「运行了 N 条命令」，後面寫每一條在做什麼（CLI 寫的說明，放不下就省略；
+/// 還在跑時寫最後一條），右邊是失敗幾條、轉圈與小箭頭（展開時轉向下）。展開後一條一列（`.steps.is-nested`：左邊一條線）。
+/// 工作中最新的一組（[latest]）沒點過時展開，這一輪往下做了別的、做完了就收起；點過的照你點的（[kept]）。
 class _CommandRun extends StatelessWidget {
   const _CommandRun({
     required this.entry,
@@ -6887,7 +7134,7 @@ class _CommandRun extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
+    final touch = UiScale.touchOf(context);
     final mobile = UiScale.mobileOf(context);
     // 搜尋中，裡面的命令有符合處就展開。
     final open = commandsOpen(
@@ -6895,77 +7142,125 @@ class _CommandRun extends StatelessWidget {
       latest: latest,
       hit: entry.steps.any((step) => stepBlocks(step, agent: false).any((block) => _hit(context, block.text))),
     );
+    final dark = TapTheme.of(context).dark;
     final running = live && entry.steps.any((step) => step.result == null);
-    final done = entry.steps.where((step) => step.result != null).length;
+    final doneCount = entry.steps.where((step) => step.result != null).length;
     final failed = entry.steps.where((step) => step.result != null && !step.result!.ok).length;
     final described = describedCommands(entry.steps);
+    final text = TapText.sans(11.1429, height: 15.0429, color: c.fg2);
     final last = entry.steps.last;
-    final from = entry.steps.first.at, to = last.result?.at;
-    final spent = running || from == null || to == null || done < entry.steps.length ? null : to - from;
-    // 收著時寫每一條在做什麼（`.step-desc.is-list`，CLI 自己寫的說明，跟終端一樣）；還在跑時寫最後一條，沒有說明就寫命令。
-    final Widget? about = open
-        ? null
-        : running && last.description == null
-        ? Text.rich(
-            TextSpan(children: last.name == 'Bash' ? shellSpans(last.summary, c) : [TextSpan(text: last.summary)]),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: traceCode(context, color: c.mutedFg),
-          )
-        : running || described.isNotEmpty
-        ? Text(
-            running ? last.description! : described.join('、'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: traceText(context),
-          )
-        : null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    // 右邊的圖示：轉圈照這一列的字色（--fg-2），將品牌色焦點留給底下正在執行的單一步驟；小箭頭維持說明灰。
+    final spin = c.fg2;
+    final caret = c.mutedFg;
+    final rowBg = running ? mix(c.brand, dark ? 0.12 : 0.06, const Color(0x00000000), space: MixSpace.oklab) : null;
+    final nestBorder = running ? mix(c.brand, dark ? 0.36 : 0.28, c.border, space: MixSpace.oklab) : c.border;
+    return _StepListColumn(
+      overflowHit: touch,
       children: [
-        TraceRow(
-          verb: '运行',
-          strong: running,
+        FocusTap(
           onTap: () => onToggle(!open),
-          expanded: open,
-          content: Row(
-            children: [
-              Text('${entry.count} 条命令', style: traceText(context, color: c.fg)),
-              SizedBox(width: 4 * k),
-              AnimatedRotation(
-                turns: open ? 0.25 : 0,
-                duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TapMotion.fast,
-                curve: tapEase,
-                child: TapIconView(TapIcon.chevronRight, size: 12 * k, stroke: 2, color: c.mutedFg),
+          radius: TapSizes.radiusSm,
+          child: Semantics(
+            container: true,
+            button: true,
+            expanded: open,
+            child: NoSelectTap(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => onToggle(!open),
+              child: Container(
+                constraints: BoxConstraints(minHeight: touch ? 26 : 22 * 13 / 14),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: rowBg == null
+                    ? null
+                    : BoxDecoration(color: rowBg, borderRadius: BorderRadius.circular(TapSizes.radiusSm)),
+                child: Row(
+                  children: [
+                    TapIconView(TapIcon.squareTerminal, size: 13, color: running ? c.brand : c.mutedFg),
+                    const SizedBox(width: 6),
+                    Text(
+                      '运行了 ${entry.count} 条命令',
+                      style: text.copyWith(
+                        fontWeight: running ? FontWeight.w600 : FontWeight.w500,
+                        color: running ? c.brand : null,
+                      ),
+                    ),
+                    // 還在跑、收著時寫最後一條在做什麼：CLI 寫的說明，沒有就寫命令（照語法上色）。
+                    if (running && !open) ...[
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text.rich(
+                          TextSpan(
+                            children: switch (last.description) {
+                              final description? => [TextSpan(text: description)],
+                              null =>
+                                last.name == 'Bash' ? shellSpans(last.summary, c) : [TextSpan(text: last.summary)],
+                            },
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TapText.mono(10.2143, height: 13.7893, color: c.mutedFg),
+                        ),
+                      ),
+                    ]
+                    // 收著時寫每一條在做什麼（`.step-desc.is-list`，CLI 自己寫的說明，跟終端一樣），放不下就省略。
+                    else if (!open && described.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          described.join('、'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TapText.sans(10.6786, height: 14.4161, color: c.mutedFg),
+                        ),
+                      ),
+                    ] else
+                      const Spacer(),
+                    // 右邊（`.step-meta`）：跟前面隔 6，裡面隔 5。
+                    const SizedBox(width: 6),
+                    if (failed > 0) ...[
+                      Text('$failed 条失败', style: TapText.sans(10.2143, height: 13.7893, color: c.destructive)),
+                      const SizedBox(width: 5),
+                    ],
+                    if (running) ...[
+                      ExcludeSemantics(
+                        child: Text(
+                          '$doneCount/${entry.count}',
+                          style: TapText.sans(
+                            10.2143,
+                            height: 13.7893,
+                            weight: FontWeight.w600,
+                            color: c.brand,
+                          ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Semantics(
+                        label: '执行中',
+                        child: Spinner(size: 14, color: spin),
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                    AnimatedRotation(
+                      turns: open ? 0.25 : 0,
+                      duration: TapMotion.fast,
+                      curve: tapEase,
+                      child: TapIconView(TapIcon.chevronRight, size: 12, stroke: 2, color: caret),
+                    ),
+                  ],
+                ),
               ),
-              if (about != null) ...[SizedBox(width: 8 * k), Expanded(child: about)],
-            ],
+            ),
           ),
-          result: failed > 0
-              ? Text('$failed 条失败', style: traceText(context, color: c.destructive))
-              : running
-              ? Text('$done/${entry.count}', style: traceText(context))
-              : null,
-          time: running
-              ? Semantics(
-                  label: '执行中',
-                  child: TurningArc(size: 12 * k),
-                )
-              : spent != null && spent >= 100
-              ? ExcludeSemantics(child: _stepTime(context, duration(spent)))
-              : null,
         ),
         if (open)
           Container(
-            margin: EdgeInsets.only(left: (mobile ? 8 : 22) * k, bottom: 3 * k),
-            padding: EdgeInsets.only(left: (mobile ? 2 : 8) * k),
+            margin: mobile ? const EdgeInsets.fromLTRB(4, 2, 0, 3) : const EdgeInsets.fromLTRB(12, 1, 0, 3),
+            padding: mobile ? const EdgeInsets.fromLTRB(6, 1, 0, 1) : const EdgeInsets.fromLTRB(7, 1, 0, 1),
             decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(color: c.border, width: k),
-              ),
+              border: Border(left: BorderSide(color: nestBorder)),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            child: _StepListColumn(
+              overflowHit: touch,
               children: [
                 for (final step in entry.steps)
                   _ToolRow(step: step, live: live, tools: tools, onTool: onTool, mark: mark, onFileAt: onFileAt),
@@ -6977,7 +7272,13 @@ class _CommandRun extends StatelessWidget {
   }
 }
 
-/// 步驟裡的一段思考（ThinkingRow）：一行「思考」加第一句，點了展開內容。
+/// 一句話就說完的思考：直接寫在「思考」後面，不另起一行。
+bool _briefThought(String text) {
+  final trimmed = text.trim();
+  return trimmed.length <= 50 && !trimmed.contains('\n');
+}
+
+/// 步驟裡的一段思考（ThinkingRow）：「思考了 Xs」，內容淡淡地接在下面。
 class _ThinkingRow extends StatelessWidget {
   const _ThinkingRow(
     this.step, {
@@ -6998,45 +7299,65 @@ class _ThinkingRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
+    final touch = UiScale.touchOf(context);
     final ms = step.ms;
     final text = step.text.trim();
     final hit = ChatFindScope.of(context)?.hitsBlock((key: step.key, text: text, markdown: true)) ?? false;
     final show = expanded || hit;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TraceRow(
-          verb: '思考',
-          onTap: text.isEmpty || hit ? null : () => onExpand(!show),
-          expanded: show,
-          content: show
-              ? const SizedBox.shrink()
-              : Text(
-                  // 第一行多半是 Markdown 的粗體標題，這裡只寫字。
-                  text.split('\n').first.replaceAll('**', ''),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: traceText(context),
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: 6, vertical: touch ? 0 : 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          FocusTap(
+            onTap: text.isEmpty || hit ? null : () => onExpand(!show),
+            radius: TapSizes.radiusXs * 6 / 5,
+            child: Semantics(
+              container: true,
+              button: text.isNotEmpty,
+              expanded: text.isEmpty ? null : show,
+              child: NoSelectTap(
+                behavior: HitTestBehavior.opaque,
+                onTap: text.isEmpty || hit ? null : () => onExpand(!show),
+                child: Container(
+                  constraints: BoxConstraints(minHeight: touch ? 26 : 22 * 13 / 14),
+                  padding: touch ? const EdgeInsets.symmetric(vertical: 2) : EdgeInsets.zero,
+                  child: Row(
+                    children: [
+                      TapIconView(TapIcon.brain, size: 13, color: c.mutedFg),
+                      const SizedBox(width: 6),
+                      Text('思考', style: TapText.sans(11.1429, height: 15.0429, color: c.fg2)),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: show
+                            ? const SizedBox.shrink()
+                            : Text(
+                                // 第一行多半是 Markdown 的粗體標題，這裡只寫字。
+                                text.split('\n').first.replaceAll('**', ''),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TapText.sans(11.1429, color: c.mutedFg),
+                              ),
+                      ),
+                      if (ms != null && ms > 0) Text(duration(ms), style: TapText.sans(10.6786, color: c.mutedFg)),
+                    ],
+                  ),
                 ),
-          time: ms != null && ms >= 100 ? _stepTime(context, duration(ms)) : null,
-        ),
-        if (show && text.isNotEmpty)
-          Padding(
-            padding: EdgeInsets.fromLTRB(TraceRow.detailIndent(context), 0, 8 * k, 6 * k),
-            child: _ProcessText(
+              ),
+            ),
+          ),
+          if (show && text.isNotEmpty)
+            _ProcessText(
               text,
               block: step.key,
               open: full,
               onToggle: onToggleText,
-              // 已經點開這一列了：短的直接看完，不必再按一次「展开」。
-              lines: 12,
               compact: true,
               fade: sunkOf(c),
               onFileAt: onFileAt,
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -7354,7 +7675,7 @@ class _TurnFooterState extends State<_TurnFooter> {
     final touch = UiScale.mobileOf(context) || UiScale.touchOf(context);
     final k = cssPx(context);
     final meta = _metaPart(context);
-    TextStyle small(Color color) => PartText.style(meta, traceText(context, color: color));
+    TextStyle small(Color color) => PartText.style(meta, codaText(context, color: color));
     final outcome = item.prompt == null ? null : widget.outcome;
     final files = _files;
     final lines = _lines;

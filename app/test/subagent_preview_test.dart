@@ -301,7 +301,7 @@ void main() {
       Rect fold() => tester.getRect(_inPage(find.byType(TraceHead)));
       final foldPhone = fold();
       expect(foldPhone.top - chat().top, closeTo(9, 1));
-      expect(text('读 1　搜 1').left, 40);
+      expect(text('读 1　搜 1').left, 39);
       expect(text('已停止。').top - foldPhone.bottom, closeTo(5, 1));
       expect(text('已停止。').left, 22);
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/inspector_agent_${brightness.name}.png'));
@@ -331,8 +331,8 @@ void main() {
       expect(meta().top - body.top, closeTo(10, 0.3));
       expect(chat().top - body.top, closeTo(175 - 137, 0.6));
       expect(chat().left, body.left);
-      expect(fold().top - chat().top, closeTo(12, 1));
-      expect(text('已停止。').top - fold().bottom, closeTo(10, 1));
+      expect(fold().top - chat().top, closeTo(9, 1));
+      expect(text('已停止。').top - fold().bottom, closeTo(7, 1));
       expect(text('已停止。').left - body.left, closeTo(34, 0.3));
       await expectLater(
         find.byType(MaterialApp),

@@ -1,7 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/logic/transcript.dart';
-import 'package:tap_code/pages/session/turn_trace.dart' show TraceRow;
 import 'package:tap_code/ui/markdown.dart';
 
 import 'conversation_test.dart' show Fixed, traceButton, view;
@@ -54,11 +53,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(traceButton());
     await tester.pumpAndSettle();
-    // 展開的記錄裡思考先收成一列，寫著用時；點了才看內容。
-    final row = find.widgetWithText(TraceRow, '思考');
-    expect(find.descendant(of: row, matching: find.text('2s')), findsOneWidget);
-    await tester.tap(row);
-    await tester.pumpAndSettle();
+    // 電腦上展開記錄就看得到思考的內容，那一列寫著用時。
+    expect(find.text('思考'), findsOneWidget);
+    expect(find.text('2s'), findsWidgets);
     final blocks = tester.widgetList<MarkdownView>(find.byType(MarkdownView)).toList();
     expect(blocks.singleWhere((block) => block.text == thought).compact, isTrue);
     expect(blocks.singleWhere((block) => block.text == '回复正文。').compact, isFalse);

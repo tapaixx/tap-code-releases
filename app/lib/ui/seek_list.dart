@@ -78,8 +78,9 @@ class RenderSeekSliverList extends RenderSliverList {
 
   SeekExtents extents;
 
-  /// 下一次排版要從哪一項接著排。
-  int? _seek;
+  /// 下一次排版要從哪一項接著排、那一項排在哪裡。位置在呼叫的當下就算好：呼叫的人照同一份估的高度設捲動位置，排版前
+  /// 重建時估的高度可能又補算過，照新的排就跟捲動位置對不上。
+  ({int index, double at})? _seek;
 
   /// 跳過之後還沒有回到起點：這一段的位置是照估的高度算的。
   var _estimated = false;
@@ -100,7 +101,7 @@ class RenderSeekSliverList extends RenderSliverList {
     final first = firstChild;
     final last = lastChild;
     if (first == null || last == null || (index >= indexOf(first) && index <= indexOf(last))) return false;
-    _seek = index;
+    _seek = (index: index, at: extents.before(index));
     markNeedsLayout();
     return true;
   }
@@ -113,7 +114,7 @@ class RenderSeekSliverList extends RenderSliverList {
       childManager.didStartLayout();
       collectGarbage(childCount, 0);
       // 建不出那一項（清單剛好變短了）：照原本的做法從頭排。
-      _estimated = addInitialChild(index: seek, layoutOffset: extents.before(seek));
+      _estimated = addInitialChild(index: seek.index, layoutOffset: seek.at);
     }
     super.performLayout();
     final laid = geometry!;

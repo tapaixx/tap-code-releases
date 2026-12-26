@@ -317,13 +317,13 @@ void main() {
     expect((decoration.borderRadius! as BorderRadius).topLeft.x, closeTo(TapSizes.radiusMd * desktopPx, 0.001));
   });
 
-  // 核對縮圖列的縱向位置：步驟那一行自己有 42 高（字的上下已留白，外距 −5），縮圖列上下內距 2 4，下面隔 10 接回答。
+  // 核對縮圖列的縱向位置：步驟那一行 28 高（上下外距 −5），縮圖列上下內距 2 4，下面隔 10 接回答。
   testWidgets('做完收起的過程：步驟那一行下面隔 5 接縮圖列，縮圖列下面隔 10 接回答', (tester) async {
     await phone(tester);
     await tester.pumpWidget(wrap(_view(_Feed(_events(done: true)), []), Brightness.light));
     await _settle(tester);
     final fold = tester.getRect(find.bySemanticsLabel(RegExp('^步骤：')));
-    expect(fold.height, closeTo(42, 0.05));
+    expect(fold.height, closeTo(28, 0.05));
     final strip = [
       for (final thumb in _thumbs(tester))
         if (thumb.top > fold.bottom) thumb,
