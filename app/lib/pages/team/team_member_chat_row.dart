@@ -9,6 +9,7 @@ import '../../logic/team_member_row.dart';
 import '../../theme/theme.dart';
 import '../../ui/controls.dart' show mix;
 import '../../ui/member_avatar.dart';
+import '../../ui/state_mark.dart';
 import '../../ui/status_gauges.dart';
 import '../../ui/title_tip.dart';
 
@@ -94,6 +95,7 @@ class TeamMemberChatRow extends StatefulWidget {
     this.contextPercent,
     this.trailingLabel,
     this.trailingMono = false,
+    this.mark,
     this.hold,
   });
 
@@ -124,6 +126,9 @@ class TeamMemberChatRow extends StatefulWidget {
   /// 只有一行時右邊寫的字（任務編號、「待启动」「休眠」）。
   final String? trailingLabel;
   final bool trailingMono;
+
+  /// 用外框時（ui/notch_frame.dart）：狀態寫在頭像左邊固定的一欄，頭像不疊狀態點、大小不隨行數變。null 時照舊疊在頭像上。
+  final MarkKind? mark;
   final RowHeightHold? hold;
 
   @override
@@ -213,10 +218,35 @@ class _TeamMemberChatRowState extends State<TeamMemberChatRow> with SingleTicker
     );
   }
 
+  /// 記號那一欄與固定大小的頭像，對齊第一行。
+  Widget _marked(TapColors c, MarkKind mark) {
+    final px = widget.px;
+    const line = 17.0;
+    Widget slot(double size, Widget child) => SizedBox(
+      width: size,
+      height: line,
+      child: OverflowBox(minHeight: 0, maxHeight: size, child: child),
+    );
+    return Row(
+      spacing: 6 * px,
+      children: [
+        slot(10 * px, StateMark(mark, size: 10 * px)),
+        slot(
+          20 * px,
+          Opacity(
+            opacity: widget.dimmed ? 0.55 : 1.0,
+            child: MemberAvatar(agent: widget.agent, size: 20 * px, color: widget.color, surface: widget.surface),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _firstLine(TapColors c, double t) {
     final px = widget.px;
     final strong = widget.active || widget.unread;
-    final percent = widget.contextPercent;
+    // 有記號那一欄時每一列都安靜一點：上下文用到一半以上才畫圓環（讀屏的說明照樣寫）。
+    final percent = widget.mark != null && (widget.contextPercent ?? 0) < 50 ? null : widget.contextPercent;
     final small = TapText.sans(
       10.2143,
       height: 14.0,
@@ -267,7 +297,7 @@ class _TeamMemberChatRowState extends State<TeamMemberChatRow> with SingleTicker
       child: Row(
         spacing: 5 * px,
         children: [
-          if (waiting)
+          if (waiting && widget.mark == null)
             Container(
               padding: EdgeInsets.symmetric(horizontal: 4 * px, vertical: 0.5 * px),
               decoration: BoxDecoration(
@@ -285,10 +315,18 @@ class _TeamMemberChatRowState extends State<TeamMemberChatRow> with SingleTicker
               line.text,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TapText.sans(10.6786, height: 15.0, color: waiting || widget.unread ? c.fg2 : c.mutedFg),
+              style: TapText.sans(
+                10.6786,
+                height: 15.0,
+                color: waiting && widget.mark != null
+                    ? mix(c.warning, 0.75, c.fg)
+                    : waiting || widget.unread
+                    ? c.fg2
+                    : c.mutedFg,
+              ),
             ),
           ),
-          if (widget.unread)
+          if (widget.unread && widget.mark == null)
             Container(
               key: const ValueKey('member-unread'),
               width: 7 * px,
@@ -308,12 +346,14 @@ class _TeamMemberChatRowState extends State<TeamMemberChatRow> with SingleTicker
       animation: _controller,
       builder: (context, _) {
         final t = _controller.value;
+        final mark = widget.mark;
         return Padding(
-          padding: EdgeInsets.symmetric(vertical: lerpDouble(0, 2, t)! * widget.px),
+          padding: EdgeInsets.symmetric(vertical: (mark != null ? 2 : lerpDouble(0, 2, t)!) * widget.px),
           child: Row(
+            crossAxisAlignment: mark != null ? CrossAxisAlignment.start : CrossAxisAlignment.center,
             spacing: 8 * widget.px,
             children: [
-              _avatar(c, t),
+              mark != null ? _marked(c, mark) : _avatar(c, t),
               Expanded(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,

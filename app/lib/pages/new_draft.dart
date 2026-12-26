@@ -79,6 +79,7 @@ import '../ui/float_portal.dart';
 import '../ui/git_notice.dart';
 import '../ui/icon.dart';
 import '../ui/key_focus.dart';
+import '../ui/notch_frame.dart' show NotchPage;
 import '../ui/keyboard_bar.dart' show KeyboardBarAction, KeyboardBarScope, KeyboardLift;
 import '../ui/option_menu.dart';
 import '../ui/sheet.dart' show showSheet;
@@ -96,6 +97,7 @@ import 'session/image_markup.dart' show showImageMarkup;
 import 'session/slash_suggestions.dart';
 import 'session/topbar.dart' show MenuButton;
 import 'session_tabs.dart' show TabRow;
+import 'tab_overview.dart' show MobileTabCountButton, TopbarPullOpenDetector;
 import 'settings/pool_authorize_sheet.dart' show showPoolAuthorizeSheet;
 import 'settings/pool_guide_page.dart' show openPoolGuide;
 import 'settings/pool_invite.dart' show normalizePoolServerUrl;
@@ -2428,7 +2430,8 @@ class _NewDraftState extends State<NewDraft> {
       enabled: !now.plain && !_sending,
       top: !mobile && widget.tabs != null ? 46 * px : 0,
       onFiles: _dropFiles,
-      child: SurfaceBox(
+      child: NotchPage(
+        bar: !mobile && widget.tabs != null ? 46 * px : 0,
         paint: ThemePaints.of(context).session,
         color: c.sessionBg,
         child: SafeArea(
@@ -3720,44 +3723,50 @@ class _Header extends StatelessWidget {
         final title = PartScope.resolve(context, [const PartNode('topbar-title')]);
         final leftInset = MainTopBarInset.of(context);
         final leftPad = leftInset > 0 ? math.max(2.0, leftInset) : 2.0;
-        return Container(
-          height: 44,
-          decoration: part.isEmpty
-              ? BoxDecoration(border: border)
-              : PartSurface(
-                  part,
-                  color: const Color(0x00000000),
-                  border: border,
-                  current: c.fg,
-                  scale: UiScale.touchOf(context) ? 1.0 : desktopPx,
-                ).decoration(context),
-          child: WindowDragStack(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(leftPad, 0, 2, 0),
-              child: Row(
-                children: [
-                  if (onMenu case final onMenu?)
-                    MenuButton(
-                      icon: TapIcon.menu,
-                      size: 19,
-                      waiting: waiting,
-                      updates: updates,
-                      onTap: onMenu,
-                      onLongPress: onMenuLongPress,
-                    ),
-                  // 按鈕與標題隔 2（`.topbar` 的 column-gap），標題自己左邊再留 2（`.topbar-title` 的 padding）：網頁端量到 x=37.6。
-                  const SizedBox(width: 2 + 2),
-                  IgnorePointer(
-                    ignoring: WindowChrome.isMacOS,
-                    child: Text(
-                      PartText.text(title, '新会话'),
-                      style: PartText.style(
-                        title,
-                        TapText.sans(12.5357, height: 16.2964, weight: FontWeight.w600, color: c.fg),
+        return TopbarPullOpenDetector(
+          enabled: onMenu != null,
+          child: Container(
+            height: 44,
+            decoration: part.isEmpty
+                ? BoxDecoration(border: border)
+                : PartSurface(
+                    part,
+                    color: const Color(0x00000000),
+                    border: border,
+                    current: c.fg,
+                    scale: UiScale.touchOf(context) ? 1.0 : desktopPx,
+                  ).decoration(context),
+            child: WindowDragStack(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(leftPad, 0, 2, 0),
+                child: Row(
+                  children: [
+                    if (onMenu case final onMenu?)
+                      MenuButton(
+                        icon: TapIcon.menu,
+                        size: 19,
+                        waiting: waiting,
+                        updates: updates,
+                        onTap: onMenu,
+                        onLongPress: onMenuLongPress,
+                      ),
+                    // 按鈕與標題隔 2（`.topbar` 的 column-gap），標題自己左邊再留 2（`.topbar-title` 的 padding）：網頁端量到 x=37.6。
+                    const SizedBox(width: 2 + 2),
+                    Expanded(
+                      child: IgnorePointer(
+                        ignoring: WindowChrome.isMacOS,
+                        child: Text(
+                          PartText.text(title, '新会话'),
+                          style: PartText.style(
+                            title,
+                            TapText.sans(12.5357, height: 16.2964, weight: FontWeight.w600, color: c.fg),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    if (onMenu != null) const MobileTabCountButton(),
+                  ],
+                ),
               ),
             ),
           ),

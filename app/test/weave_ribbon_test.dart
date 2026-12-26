@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/logic/session_weave.dart';
 import 'package:tap_code/logic/transcript.dart' show TranscriptEvent;
 import 'package:tap_code/logic/yarn.dart';
+import 'package:tap_code/pages/session/turn_trace.dart';
 import 'package:tap_code/ui/weave/yarn_strip.dart';
 
 import 'composer_test.dart' show phone;
@@ -36,7 +37,7 @@ void main() {
     }
 
     expect(await show(commandRound(), on: false), findsNothing);
-    final row = find.textContaining('工作了');
+    final row = find.byType(TraceHead);
     final plain = tester.getTopLeft(row);
     final strip = await show(commandRound());
     expect(strip, findsOneWidget);

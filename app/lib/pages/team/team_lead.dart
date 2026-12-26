@@ -41,6 +41,7 @@ import '../../ui/agent_icon.dart';
 import '../../ui/context_menu.dart' show MenuEntry, showContextMenu;
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
+import '../../ui/outset.dart' show Outset, chatOutset;
 import '../../ui/toast.dart';
 import '../../ui/ui_scale.dart';
 import '../../widgets/team_system_message.dart' show buildTeamSystemUserView;
@@ -2430,7 +2431,8 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
               item.cardHeading,
               style: TapText.sans(11.0, height: 16.0, weight: FontWeight.w600, color: c.mutedFg),
             ),
-            body,
+            // 卡片往外伸出自己的內距，裡面的字跟正文在同一條左緣（會話頁的批准卡也是）。
+            Outset.sides(chatOutset(context), child: body),
           ],
         ),
       );

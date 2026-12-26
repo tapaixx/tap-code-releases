@@ -34,12 +34,15 @@ import '../logic/paths.dart' show fileNameOf, hasPathSeparator, isWindowsPath;
 import '../platform/open_url.dart';
 import '../theme/theme.dart';
 import '../theme/theme_css.dart';
+import 'code_tones.dart';
 import 'find.dart';
+import 'hover_reveal.dart';
 import 'key_focus.dart';
 import 'markdown_plugins.dart';
 import 'icon.dart';
 import 'menu_focus.dart' show FocusRingPainter;
 import 'no_select_tap.dart';
+import 'outset.dart';
 import 'quote.dart';
 import 'theme_part.dart';
 import 'ui_scale.dart';
@@ -140,6 +143,7 @@ class MarkdownView extends StatefulWidget {
     this.excerpt,
     this.live = true,
     this.codeBlockTools = false,
+    this.codeOutset = 0,
     this.shrinkWrap = false,
   });
 
@@ -195,6 +199,10 @@ class MarkdownView extends StatefulWidget {
 
   /// 在圍欄程式碼區塊頂部顯示語言標籤與快捷複製按鈕，並在左側繪製精準對齊折行的行號（對話模式頁面啟用）。
   final bool codeBlockTools;
+
+  /// 程式碼區塊往左右各多伸出多少，左右內距也換成它：裡面的字跟正文同一條左緣。只有對話正文給（電腦 16），氣泡、卡片與
+  /// 清單裡的 Markdown 外面有框，伸出去會壓到框線。
+  final double codeOutset;
 
   /// 頂層區塊改用靠左對齊而非撐滿寬度，讓短文字氣泡（例如團隊頁的你的訊息）自然貼合內容寬度。
   final bool shrinkWrap;
@@ -332,6 +340,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       widget.richPreview,
       widget.anchors,
       widget.codeBlockTools,
+      widget.codeOutset,
       widget.shrinkWrap,
       TapText.code,
       code,
@@ -359,6 +368,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         blocks: blocks,
         dark: dark,
         codeBlockTools: widget.codeBlockTools,
+        codeOutset: widget.codeOutset,
         shrinkWrap: widget.shrinkWrap,
         unclosedFence: unclosedFence,
         files: _hasFileHandler,
@@ -1798,6 +1808,7 @@ class _Builder {
     this.blocks = const {},
     this.dark = false,
     this.codeBlockTools = false,
+    this.codeOutset = 0,
     this.shrinkWrap = false,
     this.unclosedFence = false,
     required this.files,
@@ -1886,6 +1897,7 @@ class _Builder {
   final Map<String, BlockBuilder> blocks;
   final bool dark;
   final bool codeBlockTools;
+  final double codeOutset;
   final bool shrinkWrap;
   final bool unclosedFence;
   md.Element? _unclosedPre;
@@ -2247,7 +2259,8 @@ class _Builder {
     );
   }
 
-  /// 程式碼區塊：code-bg 的底、1px code-border、圓角 10、內距 10 12（固定的 CSS 像素）；等寬字是 [codeSize]（對話字號或固定
+  /// 程式碼區塊：淡底、1px 細邊（顏色見 ui/code_tones.dart，主題寫了 code-bg 時照它的）、圓角 11、內距 10 12（對話正文是
+  /// [codeOutset]，整塊往外伸同樣多，裡面的字對齊正文）；等寬字是 [codeSize]（對話字號或固定
   /// 14 的 0.84 倍）、行高 1.55，太長的行換行（pre-wrap）。每一行一樣高（瀏覽器的行高只照主要字型，中文字不會把行撐高）。
   _Block _code(md.Element pre) {
     final code = pre.children?.whereType<md.Element>().where((e) => e.tag == 'code').firstOrNull ?? pre;
@@ -2268,6 +2281,8 @@ class _Builder {
       );
     }
     final size = codeSize;
+    final colors = codeTones(this.colors, dark: dark);
+    final pad = codeOutset > 0 ? codeOutset : 12 * px;
     // 主題的掛勾樣式：`.md pre` 既是掛勾 code-block 也是標籤 pre；裡面的 code 是標籤（`pre code` 的字色照外層，網頁端核心的
     // `.md pre code { color: inherit }`，主題的 `[data-part="markdown"] code` 權重比較大、會蓋過去）。
     const preNode = PartNode('code-block', tag: 'pre');
@@ -2304,7 +2319,7 @@ class _Builder {
       leadingDistribution: TextLeadingDistribution.even,
       forceStrutHeight: true,
     );
-    final radius = BorderRadius.circular(TapSizes.radiusMd * px);
+    final radius = BorderRadius.circular(TapSizes.radiusMd * 1.1 * px);
     final core = BoxDecoration(
       color: colors.codeBg,
       border: Border.all(color: colors.codeBorder, width: px),
@@ -2382,7 +2397,8 @@ class _Builder {
 
     final codeWidget = buildCodeText(text, full: true);
 
-    // 對話模式啟用程式碼塊頂部工具列（語言、長區塊行數與橫滾/折行/收起展開、快捷複製按鈕）＋左側精準折行對齊的行號槽。
+    // 對話模式啟用程式碼塊頂部工具列（語言、長區塊行數與橫滾/折行/收起展開、快捷複製按鈕）；長到要收合的另有左側精準折行對齊
+    // 的行號槽，短的一眼數得完，不寫行號，字才跟正文對齊。
     final Widget box;
     if (codeBlockTools && text.isNotEmpty) {
       final lineStarts = codeBlockLineStarts(text);
@@ -2402,6 +2418,7 @@ class _Builder {
         language: language,
         rawText: rawText,
         px: px,
+        pad: pad,
         fg: codeColor,
         bg: colors.codeBg,
         border: colors.codeBorder,
@@ -2418,14 +2435,17 @@ class _Builder {
       );
     } else {
       box = Container(
-        padding: EdgeInsets.symmetric(horizontal: 12 * px, vertical: 10 * px),
+        padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10 * px),
         decoration: decoration,
         // 空的程式碼區塊沒有行框，只剩內距與框線。
         child: codeWidget,
       );
     }
     // 選字整段在程式碼裡時，引用照原樣包在 ``` 裡（見 quote.dart）。
-    final quoted = QuoteCode(text: text, child: box);
+    final quoted = QuoteCode(
+      text: text,
+      child: codeOutset > 0 ? Outset.sides(codeOutset, child: box) : box,
+    );
     return _Block(
       current == null ? quoted : KeyedSubtree(key: find!.target?.key, child: quoted),
       ownBottom: 0.7 * size,
@@ -4431,6 +4451,7 @@ class _CodeBlockCard extends StatefulWidget {
     required this.language,
     required this.rawText,
     required this.px,
+    required this.pad,
     required this.fg,
     required this.bg,
     required this.border,
@@ -4449,6 +4470,9 @@ class _CodeBlockCard extends StatefulWidget {
   final String language;
   final String rawText;
   final double px;
+
+  /// 左右內距。
+  final double pad;
   final Color fg;
   final Color bg;
   final Color border;
@@ -4471,6 +4495,7 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
   var _copied = false;
   late var _expanded = widget.forceExpand;
   var _horizontal = false;
+  var _hover = false;
   Timer? _reset;
 
   bool get _isLong => widget.previewCode != null && widget.previewLineStarts != null;
@@ -4512,81 +4537,138 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
         ? _HorizontalFadeScroll(
             fadeColor: widget.bg,
             child: Padding(
-              padding: EdgeInsets.only(right: 12 * k),
+              padding: EdgeInsets.only(right: widget.pad),
               child: activeCode,
             ),
           )
         : activeCode;
 
-    return DecoratedBox(
-      decoration: widget.decoration,
-      child: ClipRRect(
-        borderRadius: widget.clipRadius,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SelectionContainer.disabled(
-              child: Container(
-                padding: EdgeInsets.fromLTRB(12 * k, touch ? 3 : 5 * k, 6 * k, touch ? 3 : 5 * k),
-                decoration: BoxDecoration(
-                  color: widget.fg.withValues(alpha: 0.045),
-                  border: Border(
-                    bottom: BorderSide(color: widget.border.withValues(alpha: 0.75), width: k),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TapText.mono(11.0 * k, height: 15.5 * k, weight: FontWeight.w500, color: muted),
+    return MouseRegion(
+      opaque: false,
+      onEnter: touch ? null : (_) => setState(() => _hover = true),
+      onExit: touch ? null : (_) => setState(() => _hover = false),
+      child: DecoratedBox(
+        decoration: widget.decoration,
+        child: ClipRRect(
+          borderRadius: widget.clipRadius,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SelectionContainer.disabled(
+                child: Container(
+                  padding: EdgeInsets.fromLTRB(widget.pad, touch ? 3 : 7 * k, 7 * k, 0),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TapText.mono(11.0 * k, height: 15.5 * k, weight: FontWeight.w500, color: muted),
+                              ),
                             ),
-                          ),
-                          if (isLong) ...[
-                            SizedBox(width: 6 * k),
-                            Text(
-                              '${widget.lineStarts.length} 行',
-                              style: TapText.sans(
-                                10.5 * k,
-                                height: 15.0 * k,
-                                color: widget.fg.withValues(alpha: 0.48),
-                                letterSpacing: noSpacing,
-                              ).copyWith(fontFeatures: const [ui.FontFeature.tabularFigures()]),
+                            if (isLong) ...[
+                              SizedBox(width: 6 * k),
+                              Text(
+                                '${widget.lineStarts.length} 行',
+                                style: TapText.sans(
+                                  10.5 * k,
+                                  height: 15.0 * k,
+                                  color: widget.fg.withValues(alpha: 0.48),
+                                  letterSpacing: noSpacing,
+                                ).copyWith(fontFeatures: const [ui.FontFeature.tabularFigures()]),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      HoverReveal(
+                        shown: touch || _hover || _copied,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 2 * k,
+                          children: [
+                            if (isLong)
+                              _CodeHeaderButton(
+                                px: k,
+                                touch: touch,
+                                fg: widget.fg,
+                                icon: TapIcon.arrowLeftRight,
+                                label: _horizontal ? '折行' : '横滚',
+                                semantics: _horizontal ? '切换为自动折行' : '切换为横向滚动',
+                                onTap: () => setState(() => _horizontal = !_horizontal),
+                              ),
+                            if (isLong)
+                              _CodeHeaderButton(
+                                px: k,
+                                touch: touch,
+                                fg: widget.fg,
+                                icon: _expanded ? TapIcon.chevronUp : TapIcon.chevronDown,
+                                label: _expanded ? '收起' : '展开',
+                                semantics: _expanded ? '收起代码' : '展开全部代码',
+                                onTap: () => setState(() => _expanded = !_expanded),
+                              ),
+                            _CodeHeaderButton(
+                              px: k,
+                              touch: touch,
+                              fg: widget.fg,
+                              activeColor: _copied ? widget.success : null,
+                              icon: _copied ? TapIcon.check : TapIcon.copy,
+                              stroke: _copied ? 2.1 : 1.75,
+                              label: _copied ? '已复制' : '复制',
+                              semantics: _copied ? '已复制代码' : '复制代码',
+                              onTap: _copy,
                             ),
                           ],
-                        ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(isLong ? 0 : widget.pad, 5 * k, _horizontal ? 0 : widget.pad, 13 * k),
+                child: isLong
+                    ? _CodeBlockGutter(
+                        lineStarts: activeLineStarts,
+                        numberStyle: widget.numberStyle,
+                        strut: widget.strut,
+                        dividerColor: widget.border.withValues(alpha: 0.65),
+                        px: k,
+                        padLeft: widget.pad,
+                        child: gutterChild,
+                      )
+                    : gutterChild,
+              ),
+              if (collapsed)
+                SelectionContainer.disabled(
+                  child: Container(
+                    padding: EdgeInsets.fromLTRB(widget.pad - 7 * k, touch ? 3 : 4 * k, 7 * k, touch ? 3 : 4 * k),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        top: BorderSide(color: widget.border.withValues(alpha: 0.75), width: k),
                       ),
                     ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 2 * k,
+                    child: Row(
                       children: [
-                        if (isLong)
-                          _CodeHeaderButton(
-                            px: k,
-                            touch: touch,
-                            fg: widget.fg,
-                            icon: TapIcon.arrowLeftRight,
-                            label: _horizontal ? '折行' : '横滚',
-                            semantics: _horizontal ? '切换为自动折行' : '切换为横向滚动',
-                            onTap: () => setState(() => _horizontal = !_horizontal),
+                        Expanded(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: _CodeHeaderButton(
+                              px: k,
+                              touch: touch,
+                              fg: widget.fg,
+                              icon: TapIcon.chevronDown,
+                              label: '展开剩余 $remaining 行',
+                              semantics: '展开剩余 $remaining 行代码',
+                              onTap: () => setState(() => _expanded = true),
+                            ),
                           ),
-                        if (isLong)
-                          _CodeHeaderButton(
-                            px: k,
-                            touch: touch,
-                            fg: widget.fg,
-                            icon: _expanded ? TapIcon.chevronUp : TapIcon.chevronDown,
-                            label: _expanded ? '收起' : '展开',
-                            semantics: _expanded ? '收起代码' : '展开全部代码',
-                            onTap: () => setState(() => _expanded = !_expanded),
-                          ),
+                        ),
                         _CodeHeaderButton(
                           px: k,
                           touch: touch,
@@ -4600,63 +4682,10 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
                         ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-            ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(0, 10 * k, _horizontal ? 0 : 12 * k, 10 * k),
-              child: _CodeBlockGutter(
-                lineStarts: activeLineStarts,
-                numberStyle: widget.numberStyle,
-                strut: widget.strut,
-                dividerColor: widget.border.withValues(alpha: 0.65),
-                px: k,
-                child: gutterChild,
-              ),
-            ),
-            if (collapsed)
-              SelectionContainer.disabled(
-                child: Container(
-                  padding: EdgeInsets.fromLTRB(6 * k, touch ? 3 : 4 * k, 6 * k, touch ? 3 : 4 * k),
-                  decoration: BoxDecoration(
-                    color: widget.fg.withValues(alpha: 0.035),
-                    border: Border(
-                      top: BorderSide(color: widget.border.withValues(alpha: 0.75), width: k),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: _CodeHeaderButton(
-                            px: k,
-                            touch: touch,
-                            fg: widget.fg,
-                            icon: TapIcon.chevronDown,
-                            label: '展开剩余 $remaining 行',
-                            semantics: '展开剩余 $remaining 行代码',
-                            onTap: () => setState(() => _expanded = true),
-                          ),
-                        ),
-                      ),
-                      _CodeHeaderButton(
-                        px: k,
-                        touch: touch,
-                        fg: widget.fg,
-                        activeColor: _copied ? widget.success : null,
-                        icon: _copied ? TapIcon.check : TapIcon.copy,
-                        stroke: _copied ? 2.1 : 1.75,
-                        label: _copied ? '已复制' : '复制',
-                        semantics: _copied ? '已复制代码' : '复制代码',
-                        onTap: _copy,
-                      ),
-                    ],
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -4766,6 +4795,7 @@ class _CodeBlockGutter extends SingleChildRenderObjectWidget {
     required this.strut,
     required this.dividerColor,
     required this.px,
+    required this.padLeft,
     required super.child,
   });
 
@@ -4775,9 +4805,19 @@ class _CodeBlockGutter extends SingleChildRenderObjectWidget {
   final Color dividerColor;
   final double px;
 
+  /// 行號左邊留多少（跟標題列的字對齊）。
+  final double padLeft;
+
   @override
-  _RenderCodeBlockGutter createRenderObject(BuildContext context) =>
-      _RenderCodeBlockGutter(lineStarts, numberStyle, strut, dividerColor, px, MediaQuery.textScalerOf(context));
+  _RenderCodeBlockGutter createRenderObject(BuildContext context) => _RenderCodeBlockGutter(
+    lineStarts,
+    numberStyle,
+    strut,
+    dividerColor,
+    px,
+    padLeft,
+    MediaQuery.textScalerOf(context),
+  );
 
   @override
   void updateRenderObject(BuildContext context, _RenderCodeBlockGutter renderObject) {
@@ -4787,6 +4827,7 @@ class _CodeBlockGutter extends SingleChildRenderObjectWidget {
       ..strut = strut
       ..dividerColor = dividerColor
       ..px = px
+      ..padLeft = padLeft
       ..textScaler = MediaQuery.textScalerOf(context);
   }
 }
@@ -4798,6 +4839,7 @@ class _RenderCodeBlockGutter extends RenderShiftedBox {
     this._strut,
     this._dividerColor,
     this._px,
+    this._padLeft,
     this._textScaler,
   ) : super(null);
 
@@ -4836,6 +4878,13 @@ class _RenderCodeBlockGutter extends RenderShiftedBox {
     markNeedsLayout();
   }
 
+  double _padLeft;
+  set padLeft(double value) {
+    if (value == _padLeft) return;
+    _padLeft = value;
+    markNeedsLayout();
+  }
+
   TextScaler _textScaler;
   set textScaler(TextScaler value) {
     if (value == _textScaler) return;
@@ -4858,10 +4907,9 @@ class _RenderCodeBlockGutter extends RenderShiftedBox {
     );
     try {
       probe.layout();
-      final padLeft = 10 * _px;
       final padRight = 9 * _px;
       final codeGap = 10 * _px;
-      _numberRight = padLeft + probe.width;
+      _numberRight = _padLeft + probe.width;
       _dividerX = _numberRight + padRight;
       return (_dividerX + _px + codeGap).ceilToDouble();
     } finally {

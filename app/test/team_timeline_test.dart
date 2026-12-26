@@ -419,7 +419,7 @@ Widget _wrapApp(
       touch: touch,
       // 這裡驗的是關閉织线時的清單；布面另見 team_weave_view_test.dart
       child: ViewPrefs(
-        data: ViewPrefsData.defaults(touch: touch, weave: false),
+        data: ViewPrefsData.defaults(touch: touch, weaveCloth: false),
         child: TapThemeScope(
           brightness: brightness,
           pack: null,

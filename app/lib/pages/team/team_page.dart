@@ -38,6 +38,7 @@ import '../../ui/controls.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
+import '../../ui/notch_frame.dart' show NotchPage;
 import '../../ui/jump_button.dart';
 import '../../ui/keyboard_bar.dart' show KeyboardLift;
 import '../../ui/member_avatar.dart' show MemberColorDot;
@@ -1434,7 +1435,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
       );
     }
 
-    final screen = ColoredBox(
+    final screen = NotchPage(
+      bar: !mobile && widget.tabs != null ? 46 * k : 0,
       color: c.sessionBg,
       child: Padding(
         padding: EdgeInsets.only(bottom: keyboard),

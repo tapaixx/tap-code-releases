@@ -481,7 +481,12 @@ async function handle(text) {
       return;
     }
     if (cue.includes('等你')) {
-      const input = { command: 'scripts/release.sh --dry-run', description: '执行发布脚本（试运行）' };
+      const cmdMatch = /FAKE_BASH_COMMAND:([^\r\n]+)/.exec(text);
+      const customCmd = cmdMatch ? cmdMatch[1].trim() : '';
+      const input = {
+        command: customCmd || 'scripts/release.sh --dry-run',
+        description: customCmd ? '执行完整回归与产物审计命令' : '执行发布脚本（试运行）',
+      };
       const waitMsgId = `msg_${randomUUID().slice(0, 12)}`;
       say('需要执行发布脚本。', { id: waitMsgId, stopReason: 'tool_use' });
       assistant([{ type: 'tool_use', id: 'ask', name: 'Bash', input }], { id: waitMsgId, stopReason: 'tool_use' });
@@ -567,7 +572,12 @@ async function handle(text) {
       return;
     }
     if (cue.includes('等你')) {
-      const input = { command: 'scripts/release.sh --dry-run', description: '执行发布脚本（试运行）' };
+      const cmdMatch = /FAKE_BASH_COMMAND:([^\r\n]+)/.exec(text);
+      const customCmd = cmdMatch ? cmdMatch[1].trim() : '';
+      const input = {
+        command: customCmd || 'scripts/release.sh --dry-run',
+        description: customCmd ? '执行完整回归与产物审计命令' : '执行发布脚本（试运行）',
+      };
       codexSignal('blocked', ':kind=permission');
       process.stdout.write('\r\nApprove running scripts/release.sh --dry-run?\r\n');
       runPermissionHook(

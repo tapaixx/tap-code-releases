@@ -69,6 +69,10 @@ class ScrollAnchorController {
     _render?._setPin(null);
   }
 
+  /// 建出來的每一項（有 tag 的）這時在捲動區裡的上下緣：上緣扣掉 [ScrollAnchorBox.topInset]。清單排完就能問（外層的版面在
+  /// 同一格裡照它排，不必等畫完），不碰子孫的 `size`。只給 `shrinkWrap: true` 的反轉清單用。
+  Map<Object, ({double top, double bottom})> spans() => _render?._spans(_boxes) ?? const {};
+
   RenderScrollAnchorBox? _boxOf(Object tag) {
     final box = _boxes[tag];
     return box != null && box.attached ? box : null;
@@ -407,6 +411,21 @@ class RenderSliverScrollAnchor extends RenderProxySliver {
       return next - scrolled;
     }
     return null;
+  }
+
+  Map<Object, ({double top, double bottom})> _spans(Map<Object, RenderScrollAnchorBox> boxes) {
+    final laid = geometry;
+    if (laid == null || laid.scrollOffsetCorrection != null || !_upward) return const {};
+    // 捲動區只有內容那麼高（shrinkWrap），內容比畫面長時是畫面那麼高。
+    final view = math.min(constraints.viewportMainAxisExtent, laid.scrollExtent) + constraints.scrollOffset;
+    final out = <Object, ({double top, double bottom})>{};
+    for (final MapEntry(key: tag, value: box) in boxes.entries) {
+      final at = _topOffsetOf(box);
+      if (at == null) continue;
+      final top = view - at;
+      out[tag] = (top: top + box.topInset, bottom: top + box.extent);
+    }
+    return out;
   }
 
   static RenderSliverMultiBoxAdaptor? _findAdaptor(RenderObject? node) {

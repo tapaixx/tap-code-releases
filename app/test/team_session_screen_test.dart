@@ -23,7 +23,9 @@ import 'package:tap_code/logic/team_session.dart'
 import 'package:tap_code/logic/view_prefs.dart' show ViewPrefsData;
 import 'package:tap_code/pages/session/composer.dart' show Composer;
 import 'package:tap_code/pages/session/conversation.dart' show Conversation, LivePill;
+import 'package:tap_code/pages/session/goal.dart' show GoalBar;
 import 'package:tap_code/pages/session/session_screen.dart';
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
 import 'package:tap_code/pages/session/work_dock.dart' show WorkDock;
 import 'package:tap_code/logic/team_dashboard.dart' show DashboardTab;
 import 'package:tap_code/pages/team/team_dashboard.dart' show TeamDashboardView;
@@ -303,7 +305,8 @@ Session _leader({String status = 'running', String cli = 'idle'}) => Session.fro
 _Api _api({String backend = 'claude', Map<String, Object?>? detail}) => _Api()
   ..answer = (method, path) => switch ((method, path)) {
     ('GET', '/sessions/s_lead/transcript') => _transcript(),
-    ('GET', final p) when p.startsWith('/teams/team_1') && !p.contains('afterSeq') => detail ?? _detail(backend: backend),
+    ('GET', final p) when p.startsWith('/teams/team_1') && !p.contains('afterSeq') =>
+      detail ?? _detail(backend: backend),
     ('GET', final p) when p.startsWith('/teams/team_1') => {..._detail(backend: backend), 'events': const <Object>[]},
     // 經 CPA 的 Codex 成員，帳號池的額度（插件啟用時讀一次，不帶 refresh）。
     ('GET', '/agents/codex/cpa/quota') => {
@@ -371,8 +374,9 @@ Widget _screen(
   ),
 );
 
-void _size(WidgetTester tester, {required bool desktop}) {
-  tester.view.physicalSize = desktop ? const Size(1280, 860) : const Size(402, 874);
+/// [tall] 時電腦的視窗高一些：對話清單只建看得到的幾項，要比較前後幾輪的位置時整段都得在畫面上。
+void _size(WidgetTester tester, {required bool desktop, bool tall = false}) {
+  tester.view.physicalSize = desktop ? Size(1280, tall ? 1200 : 860) : const Size(402, 874);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
 }
@@ -385,6 +389,16 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 double _top(WidgetTester tester, Finder finder) => tester.getTopLeft(finder).dy;
+
+/// 統籌自己的任務清單：工作小卡列的是它（正在執行的命令寫在對話最後一行與工作膠囊）。
+Map<String, Object?> _ownTasks(int at) => {
+  'kind': 'tasks',
+  'at': at,
+  'items': [
+    {'id': '1', 'subject': '拆分任务', 'status': 'completed'},
+    {'id': '2', 'subject': '核对接口', 'status': 'in_progress'},
+  ],
+};
 
 /// 換到統籌頁的分頁：點分頁列上的那一格。
 Future<void> _tab(WidgetTester tester, LeaderTab tab) async {
@@ -638,7 +652,12 @@ void main() {
   testWidgets('状态栏的「待处理」照 stats.pendingItems；没有时用清单的项数', (tester) async {
     _size(tester, desktop: true);
     final detail = _detail();
-    final fake = _api(detail: {...detail, 'stats': {...detail['stats']! as Map, 'pendingItems': 3}});
+    final fake = _api(
+      detail: {
+        ...detail,
+        'stats': {...detail['stats']! as Map, 'pendingItems': 3},
+      },
+    );
     await tester.pumpWidget(_screen(fake, desktop: true));
     await _settle(tester);
     expect(find.text('3 待处理'), findsOneWidget);
@@ -863,10 +882,10 @@ void main() {
     expect(find.ancestor(of: role, matching: find.byType(TeamNoticeCard)), findsNothing);
     // 輪次導覽也照你的字寫：你貼上的通知原文不寫成「团队通知 · 1 条成员进展」。「对话」照時間順序是每一輪：
     // 第一則提問、Tap-Code 送的進展通知與驗證結果、貼上的原文、打的「【角色说明】」。
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：团队通知 · 1 条成员进展')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 3 轮：验证结果 · 后端测试 · 失败')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 4 轮：${RegExp.escape(teamNoticeHead)}成员有新的进展')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 5 轮：${RegExp.escape(typedRole)}')), findsOneWidget);
+    expect(find.semantics.byLabel(RegExp('^第 2 轮：团队通知 · 1 条成员进展')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 3 轮：验证结果 · 后端测试 · 失败')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 4 轮：${RegExp.escape(teamNoticeHead)}成员有新的进展')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 5 轮：${RegExp.escape(typedRole)}')), findsOne);
     // 驗證結果在「团队动态」只看团队通知時：一張卡片，標題「验证结果」，一列寫失敗與用時；日誌尾段收在原文裡。
     await _tab(tester, LeaderTab.team);
     await _notices(tester);
@@ -932,8 +951,8 @@ void main() {
     await _settle(tester);
     // 紀錄裡換行變成空白的你的訊息：照空白壓成一格比對，泡泡與輪次導覽仍照你的字，放在「对话」；前面兩輪是
     // Tap-Code 送的通知。
-    expect(find.bySemanticsLabel(RegExp('^第 3 轮：团队通知 · 2 条成员进展')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 4 轮：${RegExp.escape(teamNoticeHead)}成员有新的进展')), findsOneWidget);
+    expect(find.semantics.byLabel(RegExp('^第 3 轮：团队通知 · 2 条成员进展')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 4 轮：${RegExp.escape(teamNoticeHead)}成员有新的进展')), findsOne);
     final asked = find.textContaining('这条是什么意思？', findRichText: true);
     expect(asked, findsOneWidget);
     expect(find.ancestor(of: asked, matching: find.byType(TeamNoticeCard)), findsNothing);
@@ -973,10 +992,10 @@ void main() {
     await tester.pumpWidget(_screen(fake, desktop: true));
     await _settle(tester);
     // 「对话」的輪次導覽照時間順序是每一輪：你的兩則提問，以及統籌處理通知、驗證結果的那兩輪。
-    expect(find.bySemanticsLabel(RegExp('^第 1 轮：请拆分任务')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：团队通知 · 1 条成员进展')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 3 轮：先做登录页')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 4 轮：验证结果 · 后端测试 · 通过')), findsOneWidget);
+    expect(find.semantics.byLabel(RegExp('^第 1 轮：请拆分任务')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 2 轮：团队通知 · 1 条成员进展')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 3 轮：先做登录页')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 4 轮：验证结果 · 后端测试 · 通过')), findsOne);
     // 打開時已有的團隊動態不算未讀。
     expect(find.byKey(const ValueKey('team-lead-unread')), findsNothing);
     // 新的回報進來（送出訊息後重讀團隊事件）：「团队动态」旁寫 1。
@@ -995,12 +1014,12 @@ void main() {
     await _tab(tester, LeaderTab.team);
     expect(find.textContaining('接口已补全', findRichText: true), findsOneWidget);
     expect(find.byKey(const ValueKey('team-lead-unread')), findsNothing);
-    expect(find.bySemanticsLabel(RegExp('^第 \\d 轮：')), findsNothing);
+    expect(find.semantics.byLabel(RegExp('^第 \\d 轮：')), findsNothing);
     // 回到「对话」：看過的不再算，輪次導覽換回每一輪。
     await _tab(tester, LeaderTab.chat);
     expect(find.byKey(const ValueKey('team-lead-unread')), findsNothing);
-    expect(find.bySemanticsLabel(RegExp('^第 3 轮：先做登录页')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：团队通知')), findsOneWidget);
+    expect(find.semantics.byLabel(RegExp('^第 3 轮：先做登录页')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 2 轮：团队通知')), findsOne);
     expect(tester.takeException(), isNull);
   });
 
@@ -1140,7 +1159,7 @@ void main() {
   });
 
   testWidgets('「对话」往前读照轮数读、不带 own=（后端支持也一样），读到的通知那几轮画成小字并接着统筹的回复，读到开头为止', (tester) async {
-    _size(tester, desktop: true);
+    _size(tester, desktop: true, tall: true);
     final fake = _api();
     final base = fake.answer!;
     Map<String, Object> user(String uuid, String text, int at) => {
@@ -1225,7 +1244,10 @@ void main() {
       const Offset(0, 3000),
     );
     await _settle(tester);
-    final earliest = find.text('最早的提问', findRichText: true);
+    final earliest = find.descendant(
+      of: find.byType(CustomScrollView),
+      matching: find.text('最早的提问', findRichText: true),
+    );
     expect(earliest, findsOneWidget);
     expect(_top(tester, earliest), lessThan(_top(tester, second)));
     expect(find.textContaining('读取更早的内容', findRichText: true), findsNothing);
@@ -1385,6 +1407,7 @@ void main() {
         ..._transcript(),
         'events': [
           ...(_transcript()['events']! as List),
+          _ownTasks(_now - 11000),
           {
             'kind': 'tool',
             'uuid': 't_team',
@@ -1414,13 +1437,18 @@ void main() {
     expect(find.byType(WorkDock), findsOneWidget);
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, isNull);
     expect(find.bySemanticsLabel(RegExp('查看团队动态中的当前进展')), findsNothing);
+    // 正在執行的命令寫在對話最後一行，工作小卡只列任務清單。
     expect(
-      find.descendant(of: find.byType(WorkDock), matching: find.textContaining('cargo test --lib', findRichText: true)),
+      find.descendant(
+        of: find.byType(TraceHead),
+        matching: find.textContaining('cargo test --lib', findRichText: true),
+      ),
       findsOneWidget,
     );
+    expect(find.descendant(of: find.byType(WorkDock), matching: find.textContaining('核对接口')), findsOneWidget);
     expect(tester.widget<Composer>(find.byType(Composer)).flatTop, isTrue);
 
-    // 切到「团队动态」：切到「团队通知」只有通知卡片、沒有統籌的回覆；同一個膠囊與命令小卡不消失、不重建，膠囊標示「对话」。
+    // 切到「团队动态」：切到「团队通知」只有通知卡片、沒有統籌的回覆；同一個膠囊與任務小卡不消失、不重建，膠囊標示「对话」。
     await _tab(tester, LeaderTab.team);
     await _notices(tester);
     expect(find.byType(TeamNoticeCard), findsOneWidget);
@@ -1431,9 +1459,10 @@ void main() {
     expect(identical(tester.state(find.byType(WorkDock)), dockBefore), isTrue);
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, '对话');
     expect(find.bySemanticsLabel(RegExp('查看对话中的当前进展')), findsOneWidget);
+    // 看不到對話的最後一行：命令改寫在膠囊上。
     expect(
-      find.descendant(of: find.byType(WorkDock), matching: find.textContaining('cargo test --lib', findRichText: true)),
-      findsOneWidget,
+      find.descendant(of: find.byType(LivePill), matching: find.textContaining('cargo test --lib', findRichText: true)),
+      findsWidgets,
     );
 
     // 點擊膠囊切回「对话」：同一實例仍在，不再標示。
@@ -1449,7 +1478,7 @@ void main() {
   });
 
   testWidgets('「对话」里通知那一行小字写通知与时间，点击或用键盘按 Enter 切到「团队动态」并定位到那张卡片；筛选藏起卡片时先恢复全部', (tester) async {
-    _size(tester, desktop: true);
+    _size(tester, desktop: true, tall: true);
     final fake = _api();
     final base = fake.answer!;
     fake.answer = (method, path) => switch ((method, path)) {
@@ -1470,7 +1499,8 @@ void main() {
     // 照時間順序：你的提問、通知的小字、統籌處理通知的回覆、你的下一則提問。
     final line = find.text('收到团队通知：1 条成员进展');
     expect(line, findsOneWidget);
-    final asked = find.text('请拆分任务', findRichText: true);
+    // 只看清單裡的（捲出頁頂的那一句另外停一份在頁頂）。
+    final asked = find.descendant(of: find.byType(CustomScrollView), matching: find.text('请拆分任务', findRichText: true));
     final handled = find.text('已检查，接口还在补全。', findRichText: true);
     final next = find.text('先做登录页', findRichText: true);
     expect(_top(tester, asked), lessThan(_top(tester, line)));
@@ -1582,14 +1612,15 @@ void main() {
     expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     await _tab(tester, LeaderTab.chat);
     expect(find.byType(TeamChatGlanceBar), findsNothing);
-    expect(find.text('请拆分任务', findRichText: true), findsOneWidget);
+    // 問的那句已經捲出頁頂時，頁頂另停著一份。
+    expect(find.text('请拆分任务', findRichText: true), findsWidgets);
     expect(find.text('顺便检查日志', findRichText: true), findsOneWidget);
     expect(find.byType(LivePill), findsOneWidget);
     expect(find.descendant(of: find.byType(LivePill), matching: find.text('团队动态')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('统筹在「对话」那一轮执行命令时，两个分页共用同一个工作胶囊与同一张命令小卡，在「团队动态」标示「对话」且点击切回', (tester) async {
+  testWidgets('统筹在「对话」那一轮执行命令时，两个分页共用同一个工作胶囊与同一张任务小卡，胶囊在「团队动态」写目前的命令并标示「对话」，点击切回', (tester) async {
     _size(tester, desktop: true);
     final fake = _api();
     final base = fake.answer!;
@@ -1599,6 +1630,7 @@ void main() {
         'events': [
           ...(_transcript()['events']! as List),
           {'kind': 'user', 'uuid': 'u3', 'at': _now - 30000, 'text': '先做登录页'},
+          _ownTasks(_now - 29500),
           {'kind': 'tool', 'uuid': 't3', 'at': _now - 29000, 'id': 'ls', 'name': 'Bash', 'summary': 'npm ls'},
         ],
       },
@@ -1611,11 +1643,14 @@ void main() {
     final dockState = tester.state(find.byType(WorkDock));
     expect(find.byType(LivePill), findsOneWidget);
     expect(find.byType(WorkDock), findsOneWidget);
-    expect(find.text('先做登录页', findRichText: true), findsOneWidget);
+    // 對話上方的目標列也寫著同一句：兩處各一則，切走再切回來不會多出一則。
+    final asked = find.text('先做登录页', findRichText: true);
+    expect(asked, findsExactly(2));
+    expect(find.descendant(of: find.byType(GoalBar), matching: asked), findsOneWidget);
     expect(find.descendant(of: find.byType(LivePill), matching: find.text('对话')), findsNothing);
     expect(tester.widget<Composer>(find.byType(Composer)).flatTop, isTrue);
 
-    // 切到「团队动态」：同一個工作膠囊與同一張目前命令小卡保持存在且不重置，膠囊標示「对话」，輸入卡維持平頂。
+    // 切到「团队动态」：同一個工作膠囊與同一張任務小卡保持存在且不重置，膠囊標示「对话」，輸入卡維持平頂。
     await _tab(tester, LeaderTab.team);
     expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     expect(find.byType(LivePill), findsOneWidget);
@@ -1625,9 +1660,10 @@ void main() {
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, '对话');
     expect(find.bySemanticsLabel(RegExp('查看对话中的当前进展')), findsOneWidget);
     expect(find.descendant(of: find.byType(LivePill), matching: find.text('对话')), findsAtLeastNWidgets(1));
+    // 看不到對話的最後一行：命令改寫在膠囊上。
     expect(
-      find.descendant(of: find.byType(WorkDock), matching: find.textContaining('npm ls', findRichText: true)),
-      findsOneWidget,
+      find.descendant(of: find.byType(LivePill), matching: find.textContaining('npm ls', findRichText: true)),
+      findsWidgets,
     );
     expect(tester.widget<Composer>(find.byType(Composer)).flatTop, isTrue);
 
@@ -1635,7 +1671,7 @@ void main() {
     await tester.tap(find.byType(LivePill));
     await _settle(tester);
     expect(find.byType(TeamNoticeCard), findsNothing);
-    expect(find.text('先做登录页', findRichText: true), findsOneWidget);
+    expect(asked, findsExactly(2));
     expect(identical(tester.state(find.byType(LivePill)), pillState), isTrue);
     expect(identical(tester.state(find.byType(WorkDock)), dockState), isTrue);
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, isNull);
@@ -1644,7 +1680,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('空分页（「团队动态」尚无记录）在统筹处理「对话」一轮时仍显示共用工作胶囊与当前命令小卡', (tester) async {
+  testWidgets('空分页（「团队动态」尚无记录）在统筹处理「对话」一轮时仍显示共用工作胶囊与任务小卡', (tester) async {
     _size(tester, desktop: false);
     final fake = _api();
     final base = fake.answer!;
@@ -1660,6 +1696,7 @@ void main() {
         'more': false,
         'events': [
           {'kind': 'user', 'uuid': 'u1', 'at': _now - 10000, 'text': '请先检查依赖'},
+          _ownTasks(_now - 9500),
           {'kind': 'tool', 'uuid': 't1', 'at': _now - 9000, 'id': 'ls', 'name': 'Bash', 'summary': 'npm ls'},
         ],
       },

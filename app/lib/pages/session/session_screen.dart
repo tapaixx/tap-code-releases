@@ -107,6 +107,7 @@ import '../../state/notice_feeds.dart' show UpdateFeed;
 import '../../state/plugins.dart' show PluginStore;
 import '../../state/prefs.dart';
 import '../../state/render_timing.dart';
+import '../../state/session_digest.dart';
 import '../../state/session_handles.dart';
 import '../../state/session_requests.dart';
 import '../../state/session_terminal.dart';
@@ -127,7 +128,9 @@ import '../../ui/icon.dart';
 import '../../ui/image_viewer.dart' show showImageViewer;
 import '../../ui/keyboard_bar.dart' show KeyboardLift;
 import '../../ui/markdown.dart';
+import '../../ui/notch_frame.dart' show NotchPage;
 import '../../ui/option_menu.dart' show OptionChip, OptionMenu;
+import '../../ui/outset.dart';
 import '../../ui/page_sheet.dart' show showPageSheet;
 import '../../ui/panel_motion.dart' show panelSimulation, panelReleaseVelocity;
 import '../../ui/pet.dart';
@@ -241,6 +244,7 @@ class SessionScreen extends StatefulWidget {
     this.onNew,
     this.onNewHere,
     this.onSelect,
+    this.nextWaiting,
     this.nav,
     this.onReplaced,
     this.onLaunched,
@@ -339,6 +343,9 @@ class SessionScreen extends StatefulWidget {
 
   /// 切到別的會話（「整体状况」裡在等你的會話）。
   final ValueChanged<String>? onSelect;
+
+  /// 處理完批准之後對話最後寫的「下一个待处理」：現在下一個在等處理的是誰、怎麼打開（工作區照全域巡檢算）；沒有時是 null。
+  final ({String title, VoidCallback open})? Function()? nextWaiting;
 
   /// 手機上頂欄的標題左右滑換到會話欄裡相鄰的會話（工作區給；電腦版沒有）。
   final TopbarNav? nav;
@@ -1390,7 +1397,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     WidgetsBinding.instance.addObserver(this);
     ClientUpdate.instance.holdWhile(this, () => _uploading);
     ClientMemoryRegistry.instance.registerSession(widget.session.id, _memoryProbe);
-    SessionHandles.register(widget.session.id, _restoreHandle, copy: _copyHandle, feedback: _feedbackHandle);
+    SessionHandles.register(
+      widget.session.id,
+      _restoreHandle,
+      copy: _copyHandle,
+      feedback: _feedbackHandle,
+      decide: _decideHandle,
+    );
     _stream = SessionStream(
       address: widget.space.server.connectAddress,
       token: widget.space.server.token,
@@ -1551,6 +1564,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   @override
   void didUpdateWidget(SessionScreen old) {
     super.didUpdateWidget(old);
+    if (!widget.visible) _handled = false;
     final wasCurrent = old.current ?? old.visible;
     if (old.session.id != widget.session.id) {
       ClientMemoryRegistry.instance.unregisterSession(old.session.id, _memoryProbe);
@@ -1750,7 +1764,14 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     terminal.removeListener(_terminalProgress);
     _progressTimer?.cancel();
     _cancelViewSettle();
-    SessionHandles.unregister(widget.session.id, _restoreHandle, copy: _copyHandle, feedback: _feedbackHandle);
+    SessionHandles.unregister(
+      widget.session.id,
+      _restoreHandle,
+      copy: _copyHandle,
+      feedback: _feedbackHandle,
+      decide: _decideHandle,
+    );
+    SessionDigests.instance.unmountLive(widget.session.id, lastOutputAt: widget.session.lastOutputAt);
     _panelTimer?.cancel();
     if (_seenTimer != null) {
       _seenTimer!.cancel();
@@ -1879,6 +1900,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     if (feed != null) {
       _steers.items(feed.timeline.items, typed: _team?.isUserTyped);
       _unsent.items(feed.timeline.items);
+      if (feed.loaded) {
+        SessionDigests.instance.observeItems(
+          widget.session.id,
+          feed.timeline.items,
+          lastOutputAt: widget.session.lastOutputAt,
+        );
+      }
     }
     // 卡片上寫的 CLI 正在做的那一步換了（等你的卡片在這裡建，對話視圖自己聽紀錄）。
     final open = feed?.timeline.open;
@@ -1948,7 +1976,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       pending: inputs.pending,
     );
     final turnTasks = cliOf(widget.session.agent)?.turnTasks ?? false;
-    return workDockOf(timeline, live: live, pending: inputs.pending, turnTasks: turnTasks) != null;
+    return workDockOf(timeline, live: live, turnTasks: turnTasks) != null;
   }
 
   var _agyAutoInitialChecked = false;
@@ -2177,6 +2205,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         .firstOrNull;
     if (next != null) onSelect(next.id);
   }
+
+  /// 剛處理完一張等你的卡片：對話最後寫一行「下一个待处理」。送出下一句話、離開這個會話就收起。
+  var _handled = false;
 
   void _toggleStageView() {
     if (_feed == null) return;
@@ -4092,6 +4123,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   /// [onOrigin]：執行內核帶回送出記錄 ID 時交給呼叫的一方（⚡ 插入當前回合自己建暫存氣泡）。
   Future<bool> _send(String text, bool enter, {bool trackPending = true, ValueChanged<String>? onOrigin}) async {
     _notice('');
+    if (_handled) setState(() => _handled = false);
     final cliSession = cliOf(widget.session.agent)?.session;
     if (enter && (cliSession?.monitorMenu ?? false) && cliSession!.readMenu(terminal.lines()) != null) {
       _notice('原生菜单正在等待选择，请先完成或取消当前操作');
@@ -4699,6 +4731,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       _answer(null);
       rethrow;
     }
+    if (mounted) setState(() => _handled = true);
     _settle();
   }
 
@@ -4755,6 +4788,11 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _sendDecision(approval.id, Decision.terminal).catchError((Object _) {});
   }
 
+  Future<void> _decideHandle(String approvalId, Decision decision, {Map<String, Object>? answers, int? option}) async {
+    if (widget.session.approval?.id != approvalId) return;
+    await _decide(decision, answers: answers, option: option);
+  }
+
   /// 在卡片上回應 CLI 的請求：後端把決定交給 hook，CLI 接著做。Codex 的提問（`drive`）由這裡在它的終端裡替你選。
   /// 走哪一條路照 logic/approval_flow.dart 的 [approvalPlan]（團隊頁的審批卡用同一份）。
   Future<void> _decide(
@@ -4765,7 +4803,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     bool persist = false,
   }) async {
     final approval = widget.session.approval;
-    if (approval == null) return;
+    if (approval == null || _approving != null) return;
+    final busyKey = message != null
+        ? 'explain'
+        : option != null
+        ? 'option:$option'
+        : decision.name;
     final cli = cliOf(widget.session.agent);
     final plan = approvalPlan(
       drive: approval.drive,
@@ -4781,37 +4824,43 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       if (plan.release) _sendDecision(approval.id, Decision.terminal).catchError((Object _) {});
       return;
     }
+    if (!SessionHandles.approvals.tryAcquire(approval.id, busyKey)) return;
     if (plan.route == ApprovalRoute.skipQuestion || plan.route == ApprovalRoute.driveAnswers) {
       // 在終端裡替你選的提問（Codex：卡片只是先把題目交來；怎麼選照適配器的 `questions`），選好再收起卡片。
       setState(() => _approving = decision.name);
       _notice('');
+      var resolved = false;
       try {
         if (plan.route == ApprovalRoute.skipQuestion) {
           await _stopTurn();
           await _handOver(approval.id, Decision.terminal);
+          resolved = true;
+          SessionHandles.approvals.markResolved(approval.id, working: false);
           return;
         }
         final done = await _settings.cliMenu.answerQuestions(cli!.questions!(approval.questions, answers!));
-        if (done) await _handOver(approval.id, Decision.terminal);
+        if (done) {
+          await _handOver(approval.id, Decision.terminal);
+          resolved = true;
+          SessionHandles.approvals.markResolved(approval.id, working: true);
+        }
       } catch (error) {
         _notice(error.toString());
       } finally {
+        if (!resolved) SessionHandles.approvals.release(approval.id);
         if (mounted) setState(() => _approving = null);
       }
       return;
     }
     setState(() {
-      _approving = message != null
-          ? 'explain'
-          : option != null
-          ? 'option:$option'
-          : decision.name;
+      _approving = busyKey;
       _failureTimer?.cancel();
       _failure = null;
       _terminalNotice = null;
     });
     _notice('');
     var keep = false;
+    var resolved = false;
     try {
       await _handOver(
         approval.id,
@@ -4822,16 +4871,20 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         persist: persist,
         screen: approval.screen,
       );
+      resolved = true;
+      SessionHandles.approvals.markResolved(approval.id, working: decision != Decision.deny);
       // 沒寫理由的拒絕停下這一輪：hook 停不下來的 CLI（Codex 收到拒絕會接著做）交回之後替你按中斷鍵。
       if (plan.stopAfter) await _stopTurn();
     } catch (error) {
       // Claude Code、Codex 經 hook 的請求照舊寫在輸入卡上方；終端畫面審批照回應的代碼寫在卡片上。
       if (approval.screen) {
         keep = _failed(approval.id, error);
+        if (keep) SessionHandles.approvals.holdInProgress(approval.id);
       } else {
         _notice(error.toString());
       }
     } finally {
+      if (!resolved && !keep) SessionHandles.approvals.release(approval.id);
       if (mounted && !keep) setState(() => _approving = null);
     }
   }
@@ -4915,13 +4968,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     };
   }
 
-  /// 卡片上的按鈕要不要先按不下（作答失敗後等後端換卡片）：回傳要給卡片的 [Approving]。
+  /// 卡片上的按鈕要不要先按不下（作答失敗後等後端換卡片，或正在從標籤頁總覽提交同一筆請求）：回傳要給卡片的 [Approving]。
   Approving _cardApproving(Approval? approval) {
     final failure = _failure;
     if (approval != null && failure != null && failure.id == approval.id) {
       if (failure.kind == ApprovalFailureKind.handled || failure.kind == ApprovalFailureKind.changed) return 'locked';
     }
-    return _approving;
+    return _approving ?? (approval == null ? null : SessionHandles.approvals.busyAction(approval.id));
   }
 
   /// 等你的寬限還沒過（見 [WaitGrace]）：到期時重畫一次。
@@ -4996,6 +5049,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         text,
         image: image,
         codeBlockTools: true,
+        // 代碼那一塊往外多出它自己的內距，裡面的字跟正文同一條左緣；提問前的說明在卡片裡，不外伸。
+        codeOutset: origin == null ? 0 : chatOutset(context),
         onFile: (path) => unawaited(_openFile(path, uuid: origin?.uuid, cwd: origin?.cwd)),
       );
     },
@@ -5520,6 +5575,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   /// 網頁端的固定 CSS 像素：滑鼠操作時整個畫面放大 14/13，這裡乘 desktopPx；觸控照原數。
   double get _px => UiScale.touchOf(context) ? 1.0 : desktopPx;
 
+  /// 電腦上輸入區離會話區兩邊多遠：對話視圖跟對話清單留一樣多，會話區擠窄時外緣才對得齊。
+  double _dockSide(bool chat) => (chat ? 32 : 16) * _px;
+
   /// 電腦上右側欄開著沒有（記在這台裝置）。
   bool get _inspectorShown => widget.prefs?.inspector ?? _inspectorOpen;
 
@@ -5725,9 +5783,16 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   /// 對話最下面：統籌自己的「在等你」卡片；團隊模式時上面接著還沒處理的成員審批與暫停任務。
   Widget? _footerWith(Widget? card, TeamLead? team) {
     final pending = team?.pending(context) ?? const <Widget>[];
-    if (pending.isEmpty) return card == null ? null : KeyboardLift(child: card);
+    // 卡片往外多出它自己的內距：命令與說明跟對話的正文同一條左緣。
+    final own = card == null
+        ? null
+        : Padding(
+            padding: EdgeInsets.only(top: 4 * cssPx(context)),
+            child: Outset.sides(chatOutset(context), child: card),
+          );
+    if (pending.isEmpty) return own == null ? null : KeyboardLift(child: own);
     return KeyboardLift(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 14, children: [...pending, ?card]),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 14, children: [...pending, ?own]),
     );
   }
 
@@ -7268,7 +7333,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     }
     final screen = _edgeSwipe(
       // 會話這一塊的底（`.session` 的 --session-bg：官方是 --bg，主題包可以另外寫，可以是漸層或圖檔）。
-      SurfaceBox(
+      NotchPage(
+        bar: widget.tabs == null || _mobileLayout ? 0 : 46 * desktopPx,
         paint: ThemePaints.of(context).session,
         color: c.sessionBg,
         child: Stack(
@@ -7575,6 +7641,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                       card,
                                                       leaderTab == LeaderTab.team ? null : team,
                                                     ),
+                                                    next: _handled && card == null ? widget.nextWaiting?.call() : null,
                                                     // 成員的往來、團隊的提示與驗證只在「团队动态」；本會話的記憶體保護系統卡片在對話時間軸中呈現。
                                                     inserts: [
                                                       if (leaderTab == LeaderTab.team && team != null)
@@ -7682,10 +7749,11 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                             // 焦點一進來就移好，鍵盤打開後不再移動。
                             // 對話視圖：輸入區跟對話欄同寬、置中（`.stage.is-chat ~ .dock` 的 `min(100%, var(--column) + 32px)`，32 是
                             // 輸入區左右的內距；這裡的內距是 6）。終端畫面照舊佔滿。
-                            // 電腦版（寬度 768 起）的 `.dock` 是 10 16 10：輸入卡與狀態列離兩邊 16、上下 10。
+                            // 電腦版（寬度 768 起）的 `.dock` 是 10 16 10：輸入卡與狀態列離兩邊 16、上下 10；對話視圖離兩邊 32，
+                            // 會話區被右側欄擠窄時跟泡泡、步驟同一條外緣（右緣的縮影也在這 32 裡）。
                             _DockColumn(
                               limit: chatView,
-                              inset: _mobileLayout ? 6 : 16 * _px,
+                              inset: _mobileLayout ? 6 : _dockSide(chatView),
                               child: Padding(
                                 // 工作小卡接在輸入卡上、或展開態浮在派工／子代理小卡上方（本身已帶 8 * px 下緣間距）時不再重複加上方留白。
                                 padding: _mobileLayout
@@ -7697,9 +7765,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                         math.max(6, safeBottom - keyboard),
                                       )
                                     : EdgeInsets.fromLTRB(
-                                        16 * _px,
+                                        _dockSide(chatView),
                                         workDockCanPerch ? 0 : 10 * _px,
-                                        16 * _px,
+                                        _dockSide(chatView),
                                         10 * _px,
                                       ),
                                 child: Column(

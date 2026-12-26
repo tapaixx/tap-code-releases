@@ -49,7 +49,7 @@ class _More extends ChangeNotifier implements TranscriptSource {
   List<Subagent> get subagents => const [];
 }
 
-/// 只讀進來一輪的後半段：第一項是收起來的過程（「工作了 X」）。
+/// 只讀進來一輪的後半段：第一項是收起來的過程（步驟那一行）。
 final _tail = [
   ToolEvent(uuid: 't1', at: 1200, id: 'x1', name: 'Bash', summary: 'npm test', description: '运行测试'),
   ResultEvent(uuid: 'r1', at: 2600, id: 'x1', ok: true, text: '12 passed'),
@@ -83,7 +83,7 @@ void main() {
       await tester.pumpWidget(wrap(_chat(Fixed(_tail)), Brightness.light));
       await tester.pumpAndSettle();
       final chat = tester.getRect(find.byKey(const ValueKey('chat')));
-      final fold = tester.getRect(find.bySemanticsLabel(RegExp('工作了')).first);
+      final fold = tester.getRect(find.bySemanticsLabel(RegExp('^步骤：')).first);
       expect(fold.top - chat.top, closeTo(46 - 5, 0.1));
     });
 
@@ -93,21 +93,21 @@ void main() {
       await tester.pumpAndSettle();
       final chat = tester.getRect(find.byKey(const ValueKey('chat')));
       final older = tester.getRect(find.text('读取更早的内容'));
-      final fold = tester.getRect(find.bySemanticsLabel(RegExp('工作了')).first);
+      final fold = tester.getRect(find.bySemanticsLabel(RegExp('^步骤：')).first);
       // 那一列 32 高、字置中，從清單上面的 46 開始。
       expect(older.center.dy - chat.top, closeTo(46 + 16, 0.5));
       expect(fold.top - chat.top, closeTo(46 + 32 + 8 - 5, 0.1));
     });
 
-    testWidgets('電腦：清單上面留 14，收起來的過程從 9 開始（固定的 CSS 像素，乘 desktopPx）', (tester) async {
+    testWidgets('電腦：清單上面留 14，收起來的過程從 12 開始（固定的 CSS 像素，乘 desktopPx）', (tester) async {
       tester.view.physicalSize = const Size(1280, 860);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(wrap(_chat(Fixed(_tail), desk: true), Brightness.light));
       await tester.pumpAndSettle();
       final chat = tester.getRect(find.byKey(const ValueKey('chat')));
-      final fold = tester.getRect(find.bySemanticsLabel(RegExp('工作了')).first);
-      expect(fold.top - chat.top, closeTo(14 - 5, 0.1));
+      final fold = tester.getRect(find.bySemanticsLabel(RegExp('^步骤：')).first);
+      expect(fold.top - chat.top, closeTo(14 - 2, 0.1));
     });
   });
 

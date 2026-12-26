@@ -237,7 +237,7 @@ class _TeamTimelineViewState extends State<TeamTimelineView> with SingleTickerPr
             actionLabel: effectiveMemberFilter != null ? '显示所有成员' : null,
             onAction: effectiveMemberFilter != null ? () => _selectMember(_allMembersValue) : null,
           )
-        else if (ViewPrefs.weaveOf(context))
+        else if (ViewPrefs.weaveClothOf(context))
           TeamWeaveView(
             key: ValueKey('team-weave:${snapshot.teamId}'),
             snapshot: snapshot,
